@@ -23,7 +23,7 @@ date: 2026-11-29
 </div>
 <p>Read with SheetJS, even with the <code>cellStyles</code> option:</p>
 {{code:CA_PROBLEM}}
-<p>SheetJS lists the real merges in <code>sheet["!merges"]</code>, but it does not report a cell's alignment (our tests check that no alignment appears anywhere in the sheet object). So the only record of "Q1 covers D1" is inside the file.</p>
+<p>SheetJS lists the real merges in <code>sheet["!merges"]</code>, but the Community Edition we test (0.20.3) does not report a cell's alignment: our tests check that no alignment appears anywhere in the sheet object. So the only record of "Q1 covers D1" is inside the file.</p>
 
 <h2>Where the file keeps it</h2>
 <p>An .xlsx file is a zip of XML files. Each cell in a sheet's XML has an address and a format number, such as <code>&lt;c r="D1" s="1"/&gt;</code>. The number points to an entry in the <code>cellXfs</code> list in <code>xl/styles.xml</code>, and that entry can say <code>&lt;alignment horizontal="centerContinuous"/&gt;</code>.</p>
@@ -36,12 +36,12 @@ date: 2026-11-29
 <p>What it does, and why:</p>
 <ul>
 <li><strong>Finds the centered formats.</strong> It walks the <code>cellXfs</code> entries in order, because a cell's <code>s="1"</code> means the second entry. Any entry with <code>centerContinuous</code> counts, so a bold label over plain centered cells still works. A cell without <code>s</code> uses the first entry. If there are none, it stops: that is also what happens for CSV, .xls, .xlsb and .ods files, which have no <code>xl/styles.xml</code>.</li>
-<li><strong>Finds each sheet's XML.</strong> The sheet names are in <code>xl/workbook.xml</code>, and <code>xl/_rels/workbook.xml.rels</code> says which file holds each sheet. Sheet names are decoded, so a sheet called "P&amp;L" (stored as <code>P&amp;amp;L</code> or <code>P&amp;#x26;L</code>) is found.</li>
+<li><strong>Finds each sheet's XML.</strong> The sheet names are in <code>xl/workbook.xml</code>, and <code>xl/_rels/workbook.xml.rels</code> says which file holds each sheet. The <code>URL</code> class resolves each target, including <code>../</code> and <code>%20</code>. Sheet names are decoded once, so a sheet called "P&amp;L" (stored as <code>P&amp;amp;L</code> or <code>P&amp;#x26;L</code>) is found.</li>
 <li><strong>Collects the centered cells</strong> by their <code>r</code> address. A row or cell may leave its address out; it then follows the previous one, and a test removes every address to check this. The cell values still come from SheetJS, which has already decoded them.</li>
-<li><strong>Builds each span.</strong> From a centered cell with a value, it takes the cells to the right while they are centered and empty. It stops at the next value (the next label), a cell that is not centered, a merge or the last column of the sheet's stored range (<code>sheet["!ref"]</code>).</li>
+<li><strong>Builds each span.</strong> From a centered cell with a value, it takes the cells to the right while they are centered and empty. Empty means no cell, or an empty value, so a formula that returns <code>""</code> counts as empty. It works on sheets read with <code>{ dense: true }</code> too, where SheetJS 0.20 keeps cells in <code>sheet["!data"]</code>. It stops at the next value (the next label), a cell that is not centered, a merge or the last column of the sheet's stored range (<code>sheet["!ref"]</code>).</li>
 <li><strong>Adds the span to <code>sheet["!merges"]</code></strong> and returns its address, such as <code>Sales!C1:D1</code>. Merges already in the file are kept. A label that is already merged is left alone, so calling the function twice adds nothing the second time.</li>
 </ul>
-<p>The XML is read with regular expressions, so the same code runs in Node and the browser without an XML library. That is not a full XML parser: it does not skip comments or CDATA sections, which these three files normally do not contain. Tests rewrite the files with namespace prefixes (<code>&lt;x:c&gt;</code>), single-quoted attributes, a <code>&gt;</code> inside an attribute and numeric character references, and get the same spans.</p>
+<p>The XML is read with regular expressions, so the same code runs in Node and the browser without an XML library. That is not a full XML parser: it does not skip comments or CDATA sections, which these files normally do not contain. Tests rewrite the files with namespace prefixes (<code>&lt;x:c&gt;</code>), single-quoted attributes, a <code>&gt;</code> inside a cell's attribute, namespace declarations on a cell, a relationship without a target and an out-of-range character reference; the function gives the same spans and does not throw.</p>
 
 <h2>Using it</h2>
 <p><code>file</code> is the <code>File</code> from your upload input.</p>
@@ -50,7 +50,7 @@ date: 2026-11-29
 <ul>
 <li><strong>Keep <code>{ bookFiles: true }</code> next to the call.</strong> Without it, <code>workbook.files</code> is missing and the function returns <code>[]</code>. The option keeps the file's XML on the workbook object, which is why the example deletes it afterwards.</li>
 <li><strong>Only code that reads <code>sheet["!merges"]</code> benefits.</strong> <code>sheet_to_json</code> ignores merges, so its first row is still <code>Region, Rep, Q1, "", Q2, ""</code>. For example, <code>readTwoRowTable</code> from our post on <a href="../read-two-row-excel-header-sheetjs/">two-row Excel headers</a> refused this file before; with the spans added it returns the columns <code>Q1 Revenue</code>, <code>Q1 Cost</code> and so on (a test checks both).</li>
-<li><strong>The workbook is changed.</strong> If you write it back with <code>XLSX.write</code>, the spans become real merges in the new file. Call the function on a workbook you only read from.</li>
+<li><strong>The workbook is changed.</strong> Sheets with centered cells get a <code>!merges</code> list if they had none. If you write the workbook back with <code>XLSX.write</code>, the spans become real merges in the new file, so call the function on a workbook you only read from.</li>
 </ul>
 <p>Show the <code>added</code> list in your import preview: it tells the user which labels were treated as merged.</p>
 
@@ -80,7 +80,8 @@ date: 2026-11-29
 <li><strong>Formats without <code>xl/styles.xml</code>.</strong> Old .xls files and .xlsb files store alignment in binary records, and CSV has no formatting at all. The function returns <code>[]</code> for them.</li>
 <li><strong>Whole rows or columns formatted at once.</strong> A cell that does not appear in the sheet's XML has no <code>s</code> number of its own, so the function does not see it as centered, even if its row or column has the format.</li>
 <li><strong>Named cell styles.</strong> Only a format's own <code>&lt;alignment&gt;</code> is read. An alignment that comes only from a named style (<code>cellStyleXfs</code>) is not, and neither is the <code>applyAlignment</code> flag.</li>
-<li><strong>Unusual file layouts.</strong> The function expects the usual part names, <code>xl/workbook.xml</code> and <code>xl/styles.xml</code>, and sheet targets inside <code>xl/</code>. A file that puts them elsewhere gives <code>[]</code>, and a sheet it cannot find is skipped.</li>
+<li><strong>Unusual file layouts.</strong> The function expects the usual part names, <code>xl/workbook.xml</code> and <code>xl/styles.xml</code>, and sheet targets inside <code>xl/</code>. A file that puts them elsewhere gives <code>[]</code>, and a sheet it cannot find is skipped. Hidden columns inside a span are covered like any other.</li>
+<li><strong>Google Sheets and Numbers.</strong> We have not checked whether files exported from them contain <code>centerContinuous</code>.</li>
 <li><strong>Right-to-left sheets.</strong> We have not checked whether Excel spans to the left on a sheet shown right to left; the function always looks to the right.</li>
 <li><strong>The table's edge.</strong> A span stops at the last column of <code>sheet["!ref"]</code>, which SheetJS takes from the file. A title centered across more columns than the data is cut there; if you change <code>!ref</code> before the call, the cut moves with it.</li>
 <li><strong>Labels in the data.</strong> Spans are added anywhere in the sheet, not only in the header, because that is what the user sees in Excel. If your code treats merges in the data differently, check the rows in <code>added</code>.</li>

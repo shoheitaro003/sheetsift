@@ -1938,7 +1938,9 @@ ok("ca: the example gives the output in its comments", () => {
   const added = addCenterAcrossMerges(workbook);
   assert(src.includes("// added: [ " + added.map((a) => "'" + a + "'").join(", ") + " ]\n"));
   const merges = workbook.Sheets.Sales["!merges"].map((m) => XLSX.utils.encode_range(m));
-  assert(src.includes("\n// [ " + merges.map((a) => "'" + a + "'").join(", ") + " ]\n"));
+  assert(src.includes("\n// [ " + merges.map((a) => "'" + a + "'").join(", ") + " ]  (the file's merges first, in its order)\n"));
+  assert.deepStrictEqual(merges.slice(0, 2), XLSX.read(fixture("sales-center-across.xlsx")).Sheets.Sales["!merges"].map((m) => XLSX.utils.encode_range(m)));
+  assert(Array.isArray(workbook.keys)); // bookFiles also adds workbook.keys
   assert(src.includes("{ bookFiles: true }"));
   assert(src.includes('from "./add-center-across-merges.js"'));
   assert(%%CA_ADD_JSON%%.includes("export function addCenterAcrossMerges(workbook)"));
@@ -1975,6 +1977,20 @@ ok("ca: every case in the post's table gives the spans it lists", () => {
   // A second call adds nothing: every label is now in a merge.
   assert.deepStrictEqual(addCenterAcrossMerges(workbook), []);
   assert.strictEqual(workbook.Sheets.Cases["!merges"].length, 10);
+});
+ok("ca: SheetJS %%XLSX_VERSION%%: dense sheets give the same spans", () => {
+  assert.strictEqual(XLSX.version, "%%XLSX_VERSION%%");
+  const dense = readBook(fixture("center-across-cases.xlsx"), { bookFiles: true, dense: true });
+  assert(Array.isArray(dense.Sheets.Cases["!data"]));
+  assert.deepStrictEqual(addCenterAcrossMerges(dense), addCenterAcrossMerges(readBook(fixture("center-across-cases.xlsx"))));
+});
+ok("ca: a sheet with no centered cells gets no !merges list", () => {
+  const workbook = readBook(fixture("center-across-cases.xlsx"));
+  delete workbook.Sheets["P&L"]["!merges"];
+  const plain = rezip(fixture("center-across-cases.xlsx"), (name, xml) => /^xl\/worksheets\//.test(name) && !xml.includes('r="F6"') ? xml.replace(/ s="1"/g, "") : undefined);
+  const book = readBook(plain);
+  addCenterAcrossMerges(book);
+  assert.strictEqual(book.Sheets["P&L"]["!merges"], undefined);
 });
 ok("ca: a span stops at the sheet's stored range", () => {
   const workbook = readBook(fixture("center-across-cases.xlsx"));
@@ -2047,6 +2063,29 @@ ok("ca: XML written another way gives the same spans", () => {
     }
   });
   assert.deepStrictEqual(addCenterAcrossMerges(readBook(escaped)), expected);
+  // Entities are decoded once: "&#x26;amp;" is the text "&amp;", not "&".
+  const once = readBook(bytes);
+  once.files["xl/workbook.xml"].content = Buffer.from(once.files["xl/workbook.xml"].content.toString().replace('name="P&amp;L"', 'name="P&#x26;amp;L"'));
+  once.Sheets["P&amp;L"] = once.Sheets["P&L"];
+  delete once.Sheets["P&L"];
+  assert.deepStrictEqual(addCenterAcrossMerges(once), expected.map((a) => a.replace("P&L", "P&amp;L")));
+  // Namespace declarations on a cell and a chart-like <c:...> tag.
+  const odd = rezip(bytes, (name, xml) => {
+    if (name.startsWith("xl/worksheets/") && xml.includes('r="F6"')) {
+      return xml.replace('<c r="B1"', '<c xmlns:r="urn:x" r="B1"').replace("<sheetData>", '<sheetData><c:note r="Z99" s="1"/>');
+    }
+  });
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(odd)), expected);
+  // Parts SheetJS itself would not open: change them after reading. A relationship
+  // without Target, a sheet name with an out-of-range reference, "%20" and "../" in targets.
+  const broken = readBook(bytes);
+  const set = (p, edit) => { broken.files[p].content = Buffer.from(edit(broken.files[p].content.toString())); };
+  set("xl/_rels/workbook.xml.rels", (x) => x.replace("<Relationship ", '<Relationship Id="rIdX" Type="t"/><Relationship ').replace("worksheets/sheet1.xml", "worksheets/sheet%201.xml")
+    .replace('Target="/xl/worksheets/sheet2.xml"', 'Target="../xl/./worksheets/sheet2.xml"'));
+  broken.files["xl/worksheets/sheet 1.xml"] = broken.files["xl/worksheets/sheet1.xml"];
+  delete broken.files["xl/worksheets/sheet1.xml"];
+  set("xl/workbook.xml", (x) => x.replace("<sheets>", '<sheets><sheet name="&#x110000;" sheetId="99" r:id="rIdX"/>'));
+  assert.deepStrictEqual(addCenterAcrossMerges(broken), expected);
   // Cells without s="..." use the first format; here that format centers across.
   const firstFormat = rezip(fixture("sales-center-across.xlsx"), (name, xml) => {
     if (name === "xl/styles.xml") return xml.replace(/(<cellXfs[^>]*>)<xf ([^>]*?)\/>/, '$1<xf $2><alignment horizontal="centerContinuous"/></xf>');

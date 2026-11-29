@@ -1687,25 +1687,29 @@ export function addCenterAcrossMerges(workbook) {
   };
   // Start tags such as <c r="D1" s="1"/>, with or without a prefix like "x:".
   const tags = (xml, names) => Array.from(xml.matchAll(new RegExp(
-    `<(?:\\w+:)?(${names})\\b(?:"[^"]*"|'[^']*'|[^>"'])*>`, "g")),
+    `<(?:\\w+:)?(${names})(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>`, "g")),
     (m) => ({ name: m[1], tag: m[0] }));
+  const named = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+  const decode = (text) => text.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (ref, n) => {
+    const code = n[0] !== "#" ? NaN
+      : n[1].toLowerCase() === "x" ? parseInt(n.slice(2), 16) : Number(n.slice(1));
+    return code <= 0x10ffff ? String.fromCodePoint(code) : named[n] ?? ref;
+  });
   const attributes = (tag) => {
     const found = {};
     for (const [, key, double, single] of
       tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-      found[key.replace(/^\w+:/, "")] = (double ?? single)
-        .replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-        .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+      if (key.startsWith("xmlns")) continue; // namespace declarations
+      found[key.replace(/^\w+:/, "")] = decode(double ?? single);
     }
     return found;
   };
 
-  // A cell's s="1" points to the second entry of <cellXfs> in styles.xml.
+  // A cell's s="1" points to the second entry of <cellXfs> in styles.xml,
+  // and a cell without s="..." uses the first entry.
   const formats = /<(?:\w+:)?cellXfs\b[\s\S]*?<\/(?:\w+:)?cellXfs>/
     .exec(part("xl/styles.xml"))?.[0] ?? "";
-  const entries = /<(?:\w+:)?xf\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g;
+  const entries = /<(?:\w+:)?xf[\s/>][^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g;
   const centered = new Set();
   Array.from(formats.matchAll(entries), (m) => m[0]).forEach((xf, index) => {
     if (/horizontal\s*=\s*["']centerContinuous["']/.test(xf)) {
@@ -1717,8 +1721,10 @@ export function addCenterAcrossMerges(workbook) {
   // Find each sheet's XML file through the workbook's relationships.
   const targets = {};
   for (const { tag } of tags(part("xl/_rels/workbook.xml.rels"), "Relationship")) {
-    const { Id, Target } = attributes(tag);
-    targets[Id] = Target.startsWith("/") ? Target.slice(1) : "xl/" + Target;
+    const { Id, Target = "" } = attributes(tag);
+    // Resolves "worksheets/sheet1.xml", "/xl/...", "../" and "%20" alike.
+    const path = new URL(Target, "file:///xl/").pathname.slice(1);
+    targets[Id] = decodeURIComponent(path);
   }
   const added = [];
   for (const { tag } of tags(part("xl/workbook.xml"), "sheet")) {
@@ -1743,6 +1749,7 @@ export function addCenterAcrossMerges(workbook) {
       }
     }
 
+    if (centeredCells.size === 0) continue;
     const lastColumn = XLSX.utils.decode_range(sheet["!ref"]).e.c;
     const merges = (sheet["!merges"] ??= []);
     const mergesByRow = new Map(); // row number -> the merges that cover it
@@ -1756,7 +1763,8 @@ export function addCenterAcrossMerges(workbook) {
     const isMerged = (r, c) =>
       (mergesByRow.get(r) ?? []).some((m) => c >= m.s.c && c <= m.e.c);
     const isEmpty = (r, c) => {
-      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      const cell = sheet["!data"] // read with { dense: true }
+        ? sheet["!data"][r]?.[c] : sheet[XLSX.utils.encode_cell({ r, c })];
       return cell === undefined || cell.t === "z" || cell.v === "";
     };
     const isCentered = (r, c) =>
@@ -1786,9 +1794,9 @@ import { addCenterAcrossMerges } from "./add-center-across-merges.js";
 
 const workbook = XLSX.read(await file.arrayBuffer(), { bookFiles: true });
 const added = addCenterAcrossMerges(workbook);
-delete workbook.files; // the raw XML is no longer needed
+delete workbook.files; // the raw XML is no longer needed (nor workbook.keys)
 // added: [ 'Sales!C1:D1', 'Sales!E1:F1' ]
 const sheet = workbook.Sheets[workbook.SheetNames[0]];
 sheet["!merges"].map((m) => XLSX.utils.encode_range(m));
-// [ 'B1:B2', 'A1:A2', 'C1:D1', 'E1:F1' ]
+// [ 'B1:B2', 'A1:A2', 'C1:D1', 'E1:F1' ]  (the file's merges first, in its order)
 '''
