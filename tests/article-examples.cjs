@@ -3072,3 +3072,319 @@ ok("th: snippets have no invisible characters", () => {
   for (const s of ["// Sales.xlsx: \"Q1\" is merged over C1:D1, \"Q2\" over E1:F1,\n// \"Region\" over A1:A2 and \"Rep\" over B1:B2.\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\nconst records = XLSX.utils.sheet_to_json(sheet, { defval: \"\" });\nObject.keys(records[0]).join(\", \"); // 'Region, Rep, Q1, __EMPTY, Q2, __EMPTY_1'\nrecords[0].Q1;                      // 'Revenue'  (header row 2, read as data)\nrecords.length;                     // 4  (three sales rows plus that one)\n", "// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\nimport * as XLSX from \"xlsx\";\n\n// Reads a sheet whose header has two rows: group labels such as \"Q1\" in the\n// first row, over the columns they group, and names such as \"Revenue\" under\n// them. Returns { columns, records }, or throws an Error whose `problems`\n// list has one line per header cell to fix, starting with its Excel address.\nexport function readTwoRowTable(sheet) {\n  const fail = (problems) =>\n    Object.assign(new Error(problems.join(\"\\n\")), { problems });\n  if (!sheet?.[\"!ref\"]) throw fail([\"the sheet is empty\"]);\n  const { s, e } = XLSX.utils.decode_range(sheet[\"!ref\"]);\n  const text = (r, c) => {\n    const cell = sheet[XLSX.utils.encode_cell({ r, c })];\n    return String(cell?.w ?? cell?.v ?? \"\").replace(/\\s+/g, \" \").trim();\n  };\n  const top = [], below = [], problems = [];\n  for (let c = s.c; c <= e.c; c++) {\n    top[c] = text(s.r, c);\n    below[c] = text(s.r + 1, c);\n  }\n\n  // A merged cell stores its value in its first cell only: copy it across.\n  for (const m of sheet[\"!merges\"] ?? []) {\n    const outside = m.e.r < s.r || m.s.r > s.r + 1 || m.e.c < s.c || m.s.c > e.c;\n    if (outside) continue; // above the header, in the data, or beside the table\n    const where = XLSX.utils.encode_range(m);\n    if (m.s.r < s.r) problems.push(`${where}: starts above the header`);\n    else if (m.s.r > s.r) problems.push(`${where}: merged in the second header row`);\n    else if (m.e.r > s.r + 1) problems.push(`${where}: reaches below the header`);\n    else if (m.s.c < s.c || m.e.c > e.c) problems.push(`${where}: crosses the table's edge`);\n    else if (m.e.r === s.r && m.s.c <= s.c && m.e.c >= e.c) {\n      problems.push(`${where}: spans the whole table; is it a title?`);\n    } else {\n      for (let c = m.s.c; c <= m.e.c; c++) {\n        top[c] = top[m.s.c];\n        if (m.e.r === s.r + 1) below[c] = \"\"; // merged down, like \"Region\"\n      }\n    }\n  }\n\n  // At least one group label must cover two columns that have names under\n  // them. Without one, row 2 is probably data under a one-row header.\n  let hasGroup = false;\n  for (let c = s.c + 1; c <= e.c; c++) {\n    if (top[c] && top[c] === top[c - 1] && below[c] && below[c - 1]) hasGroup = true;\n  }\n  if (!hasGroup) {\n    problems.push(`row ${s.r + 1}: no group label covers two columns; ` +\n      \"is this a one-row header?\");\n  }\n\n  const columns = [];\n  for (let c = s.c; c <= e.c; c++) {\n    const at = XLSX.utils.encode_cell({ r: s.r + 1, c });\n    const name = [top[c], below[c]].filter(Boolean).join(\" \");\n    let hasData = false;\n    for (let r = s.r + 2; r <= e.r && !hasData; r++) hasData = text(r, c) !== \"\";\n    const lower = name.toLowerCase();\n    if (!name && hasData) {\n      problems.push(`${at}: the column has data but no name`);\n    } else if (name && !top[c]) {\n      problems.push(`${at}: \"${name}\" has no group label above it`);\n    } else if (name && columns.some((n) => n?.toLowerCase() === lower)) {\n      problems.push(`${at}: \"${name}\" is used twice`);\n    }\n    columns.push(name || null); // null: an empty column, left out of the records\n  }\n  if (problems.length) throw fail(problems);\n\n  const records = XLSX.utils.sheet_to_json(sheet, {\n    header: columns, range: s.r + 2, defval: \"\" });\n  return { columns: columns.filter(Boolean), records };\n}\n", "import * as XLSX from \"xlsx\";\nimport { readTwoRowTable } from \"./read-two-row-table.js\";\n\nconst workbook = XLSX.read(await file.arrayBuffer());\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\ntry {\n  const { columns, records } = readTwoRowTable(sheet);\n  // columns: Region, Rep, Q1 Revenue, Q1 Cost, Q2 Revenue, Q2 Cost\n  // records[1]: { Region: 'North', Rep: 'Bo', 'Q1 Revenue': 90, 'Q1 Cost': 50,\n  //                'Q2 Revenue': 80, 'Q2 Cost': 40 }\n  showPreview(columns, records);\n} catch (error) {\n  showProblems(error.problems ?? [String(error)]); // one line per cell to fix\n}\n", "// The same report with \"Q1\" and \"Q2\" centered over their columns, not merged.\n// Each label sits in C1 or E1 alone, so readTwoRowTable throws:\nrow 1: no group label covers two columns; is this a one-row header?\nD2: \"Cost\" has no group label above it\nF2: \"Cost\" has no group label above it\n"]) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
 });
 }
+
+// --- blog/read-excel-center-across-selection-sheetjs ---
+{
+const XLSX = require(process.env.XLSX_MODULE || "xlsx");
+const fs = require("fs");
+const path = require("path");
+
+// Excel's Center Across Selection shows a label over several cells without
+// merging them, and SheetJS does not report cell alignment. This function
+// reads the alignment from the file's own XML and adds each such span to the
+// sheet's "!merges", so the rest of your code can treat it as a merge.
+// Read the file with { bookFiles: true }. Returns the spans it added.
+function addCenterAcrossMerges(workbook) {
+  const part = (path) => {
+    const content = workbook.files?.[path]?.content;
+    return content ? new TextDecoder().decode(new Uint8Array(content)) : "";
+  };
+  const attributes = (tag) => {
+    const found = {};
+    for (const [, key, double, single] of
+      tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      found[key.replace(/^\w+:/, "")] = (double ?? single)
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+    }
+    return found;
+  };
+  // XML tags, with or without a namespace prefix such as "x:".
+  const tags = (xml, name) =>
+    Array.from(xml.matchAll(new RegExp(`<(?:\\w+:)?${name}\\b[^>]*>`, "g")),
+      (m) => m[0]);
+
+  // A cell's s="3" points to the fourth entry of <cellXfs> in styles.xml.
+  const formats = /<(?:\w+:)?cellXfs\b[\s\S]*?<\/(?:\w+:)?cellXfs>/
+    .exec(part("xl/styles.xml"))?.[0] ?? "";
+  const centered = new Set();
+  const xfs = /<(?:\w+:)?xf\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g;
+  Array.from(formats.matchAll(xfs), (m) => m[0]).forEach((xf, index) => {
+    if (/horizontal\s*=\s*["']centerContinuous["']/.test(xf)) {
+      centered.add(String(index));
+    }
+  });
+  if (centered.size === 0) return []; // also CSV, .xls, .xlsb and .ods
+
+  // Find each sheet's XML file through the workbook's relationships.
+  const targets = {};
+  for (const tag of tags(part("xl/_rels/workbook.xml.rels"), "Relationship")) {
+    const { Id, Target } = attributes(tag);
+    targets[Id] = Target.startsWith("/") ? Target.slice(1) : "xl/" + Target;
+  }
+  const added = [];
+  for (const tag of tags(part("xl/workbook.xml"), "sheet")) {
+    const { name, id } = attributes(tag);
+    const sheet = workbook.Sheets[name];
+    if (!sheet?.["!ref"]) continue;
+    const centeredCells = new Set();
+    for (const cell of tags(part(targets[id]), "c")) {
+      const { r, s } = attributes(cell);
+      if (!r) {
+        throw new Error(`${name}: a cell has no r="..." address`);
+      }
+      if (centered.has(s)) centeredCells.add(r);
+    }
+    const lastColumn = XLSX.utils.decode_range(sheet["!ref"]).e.c;
+    const merges = (sheet["!merges"] ??= []);
+    const mergesByRow = new Map(); // row number -> the merges that cover it
+    const remember = (m) => {
+      for (let r = m.s.r; r <= m.e.r; r++) {
+        mergesByRow.set(r, [...(mergesByRow.get(r) ?? []), m]);
+      }
+    };
+    merges.forEach(remember);
+    const isMerged = (r, c) =>
+      (mergesByRow.get(r) ?? []).some((m) => c >= m.s.c && c <= m.e.c);
+    const isEmpty = (r, c) => {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      return cell === undefined || cell.t === "z" || cell.v === "";
+    };
+    const isCentered = (r, c) =>
+      centeredCells.has(XLSX.utils.encode_cell({ r, c }));
+
+    // A label spans the empty centered cells to its right, up to the next
+    // value, the next cell that is not centered, a merge or the sheet's edge.
+    for (const address of centeredCells) {
+      const { r, c } = XLSX.utils.decode_cell(address);
+      if (isEmpty(r, c) || isMerged(r, c)) continue;
+      let end = c;
+      while (end < lastColumn && isCentered(r, end + 1) && isEmpty(r, end + 1)
+        && !isMerged(r, end + 1)) end++;
+      if (end === c) continue;
+      const span = { s: { r, c }, e: { r, c: end } };
+      merges.push(span);
+      remember(span);
+      added.push(`${name}!${XLSX.utils.encode_range(span)}`);
+    }
+  }
+  return added;
+}
+
+
+// Reads a sheet whose header has two rows: group labels such as "Q1" in the
+// first row, over the columns they group, and names such as "Revenue" under
+// them. Returns { columns, records }, or throws an Error whose `problems`
+// list has one line per header cell to fix, starting with its Excel address.
+function readTwoRowTable(sheet) {
+  const fail = (problems) =>
+    Object.assign(new Error(problems.join("\n")), { problems });
+  if (!sheet?.["!ref"]) throw fail(["the sheet is empty"]);
+  const { s, e } = XLSX.utils.decode_range(sheet["!ref"]);
+  const text = (r, c) => {
+    const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+    return String(cell?.w ?? cell?.v ?? "").replace(/\s+/g, " ").trim();
+  };
+  const top = [], below = [], problems = [];
+  for (let c = s.c; c <= e.c; c++) {
+    top[c] = text(s.r, c);
+    below[c] = text(s.r + 1, c);
+  }
+
+  // A merged cell stores its value in its first cell only: copy it across.
+  for (const m of sheet["!merges"] ?? []) {
+    const outside = m.e.r < s.r || m.s.r > s.r + 1 || m.e.c < s.c || m.s.c > e.c;
+    if (outside) continue; // above the header, in the data, or beside the table
+    const where = XLSX.utils.encode_range(m);
+    if (m.s.r < s.r) problems.push(`${where}: starts above the header`);
+    else if (m.s.r > s.r) problems.push(`${where}: merged in the second header row`);
+    else if (m.e.r > s.r + 1) problems.push(`${where}: reaches below the header`);
+    else if (m.s.c < s.c || m.e.c > e.c) problems.push(`${where}: crosses the table's edge`);
+    else if (m.e.r === s.r && m.s.c <= s.c && m.e.c >= e.c) {
+      problems.push(`${where}: spans the whole table; is it a title?`);
+    } else {
+      for (let c = m.s.c; c <= m.e.c; c++) {
+        top[c] = top[m.s.c];
+        if (m.e.r === s.r + 1) below[c] = ""; // merged down, like "Region"
+      }
+    }
+  }
+
+  // At least one group label must cover two columns that have names under
+  // them. Without one, row 2 is probably data under a one-row header.
+  let hasGroup = false;
+  for (let c = s.c + 1; c <= e.c; c++) {
+    if (top[c] && top[c] === top[c - 1] && below[c] && below[c - 1]) hasGroup = true;
+  }
+  if (!hasGroup) {
+    problems.push(`row ${s.r + 1}: no group label covers two columns; ` +
+      "is this a one-row header?");
+  }
+
+  const columns = [];
+  for (let c = s.c; c <= e.c; c++) {
+    const at = XLSX.utils.encode_cell({ r: s.r + 1, c });
+    const name = [top[c], below[c]].filter(Boolean).join(" ");
+    let hasData = false;
+    for (let r = s.r + 2; r <= e.r && !hasData; r++) hasData = text(r, c) !== "";
+    const lower = name.toLowerCase();
+    if (!name && hasData) {
+      problems.push(`${at}: the column has data but no name`);
+    } else if (name && !top[c]) {
+      problems.push(`${at}: "${name}" has no group label above it`);
+    } else if (name && columns.some((n) => n?.toLowerCase() === lower)) {
+      problems.push(`${at}: "${name}" is used twice`);
+    }
+    columns.push(name || null); // null: an empty column, left out of the records
+  }
+  if (problems.length) throw fail(problems);
+
+  const records = XLSX.utils.sheet_to_json(sheet, {
+    header: columns, range: s.r + 2, defval: "" });
+  return { columns: columns.filter(Boolean), records };
+}
+
+const fixture = (name) => fs.readFileSync(path.join(__dirname, "fixtures", name));
+const readBook = (bytes, opts = { bookFiles: true }) => XLSX.read(bytes, opts);
+const show = (v) => typeof v === "string" ? "'" + v + "'" : String(v);
+// Rebuilds an .xlsx with some of its XML parts changed, like a file from another writer.
+const rezip = (bytes, edit) => {
+  const zip = XLSX.CFB.read(bytes, { type: "buffer" });
+  for (const p of zip.FullPaths) {
+    const entry = XLSX.CFB.find(zip, p);
+    if (!entry || entry.type !== 2 || !/\.(xml|rels)$/.test(p)) continue;
+    const name = p.replace(/^Root Entry\//, "");
+    const next = edit(name, Buffer.from(entry.content).toString("utf8"));
+    if (next !== undefined) { entry.content = Buffer.from(next, "utf8"); entry.size = entry.content.length; }
+  }
+  return Buffer.from(XLSX.CFB.write(zip, { type: "buffer", fileType: "zip" }));
+};
+
+ok("ca: SheetJS 0.20.3: the problem lines give what the comments say", () => {
+  assert.strictEqual(XLSX.version, "0.20.3");
+  const src = "// Sales.xlsx: \"Q1\" in C1 and \"Q2\" in E1 use Center Across Selection over\n// C1:D1 and E1:F1. \"Region\" and \"Rep\" are merged down (A1:A2, B1:B2).\nconst workbook = XLSX.read(data, { cellStyles: true });\nconst sheet = workbook.Sheets.Sales;\nsheet[\"!merges\"].length; // 2  (A1:A2 and B1:B2 only)\nsheet.C1.v;              // 'Q1'\nsheet.D1?.v;             // undefined  (nothing says \"Q1\" covers D1)\n";
+  const lines = src.split("\n").filter((l) => l && !l.startsWith("//"));
+  const setup = lines.filter((l) => l.startsWith("const ")).join("\n");
+  let checked = 0;
+  for (const line of lines.filter((l) => !l.startsWith("const "))) {
+    const m = /^(.*?);\s*\/\/ (.*?)(\s{2,}\(.*\))?$/.exec(line);
+    const got = new Function("XLSX", "data", setup + "\nreturn (" + m[1] + ");")(XLSX, fixture("sales-center-across.xlsx"));
+    assert.strictEqual(show(got), m[2].trim(), line);
+    checked++;
+  }
+  assert.strictEqual(checked, 3);
+  // Even with cellStyles, SheetJS reports no alignment for the centered cells.
+  const sheet = XLSX.read(fixture("sales-center-across.xlsx"), { cellStyles: true }).Sheets.Sales;
+  assert(!/centerContinuous|alignment|horizontal/i.test(JSON.stringify(sheet)));
+  // The alignment is in the file: C1:F1 use a format with horizontal="centerContinuous".
+  const files = readBook(fixture("sales-center-across.xlsx")).files;
+  assert(files["xl/styles.xml"].content.toString().includes('horizontal="centerContinuous"'));
+});
+ok("ca: the example gives the output in its comments", () => {
+  const src = "import * as XLSX from \"xlsx\";\nimport { addCenterAcrossMerges } from \"./add-center-across-merges.js\";\nimport { readTwoRowTable } from \"./read-two-row-table.js\";\n\nconst workbook = XLSX.read(await file.arrayBuffer(), { bookFiles: true });\nconst added = addCenterAcrossMerges(workbook);\n// added: [ 'Sales!C1:D1', 'Sales!E1:F1' ]\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\nconst { columns } = readTwoRowTable(sheet);\n// columns: Region, Rep, Q1 Revenue, Q1 Cost, Q2 Revenue, Q2 Cost\n";
+  const workbook = readBook(fixture("sales-center-across.xlsx"));
+  const added = addCenterAcrossMerges(workbook);
+  assert(src.includes("// added: [ " + added.map((a) => "'" + a + "'").join(", ") + " ]\n"));
+  const { columns, records } = readTwoRowTable(workbook.Sheets[workbook.SheetNames[0]]);
+  assert(src.includes("// columns: " + columns.join(", ") + "\n"));
+  assert.deepStrictEqual(records[0], { Region: "North", Rep: "Ana", "Q1 Revenue": 100, "Q1 Cost": 60, "Q2 Revenue": 120, "Q2 Cost": 70 });
+  assert.strictEqual(records.length, 3);
+  // Without the function, the same file is refused (as in the two-row header post).
+  assert.throws(() => readTwoRowTable(readBook(fixture("sales-center-across.xlsx")).Sheets.Sales), /D2: "Cost" has no group label above it/);
+  assert(src.includes("{ bookFiles: true }"));
+  assert(src.includes('from "./add-center-across-merges.js"'));
+  assert("// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\nimport * as XLSX from \"xlsx\";\n\n// Excel's Center Across Selection shows a label over several cells without\n// merging them, and SheetJS does not report cell alignment. This function\n// reads the alignment from the file's own XML and adds each such span to the\n// sheet's \"!merges\", so the rest of your code can treat it as a merge.\n// Read the file with { bookFiles: true }. Returns the spans it added.\nexport function addCenterAcrossMerges(workbook) {\n  const part = (path) => {\n    const content = workbook.files?.[path]?.content;\n    return content ? new TextDecoder().decode(new Uint8Array(content)) : \"\";\n  };\n  const attributes = (tag) => {\n    const found = {};\n    for (const [, key, double, single] of\n      tag.matchAll(/([\\w:.-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/g)) {\n      found[key.replace(/^\\w+:/, \"\")] = (double ?? single)\n        .replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\").replace(/&quot;/g, '\"')\n        .replace(/&apos;/g, \"'\").replace(/&amp;/g, \"&\");\n    }\n    return found;\n  };\n  // XML tags, with or without a namespace prefix such as \"x:\".\n  const tags = (xml, name) =>\n    Array.from(xml.matchAll(new RegExp(`<(?:\\\\w+:)?${name}\\\\b[^>]*>`, \"g\")),\n      (m) => m[0]);\n\n  // A cell's s=\"3\" points to the fourth entry of <cellXfs> in styles.xml.\n  const formats = /<(?:\\w+:)?cellXfs\\b[\\s\\S]*?<\\/(?:\\w+:)?cellXfs>/\n    .exec(part(\"xl/styles.xml\"))?.[0] ?? \"\";\n  const centered = new Set();\n  const xfs = /<(?:\\w+:)?xf\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?xf>)/g;\n  Array.from(formats.matchAll(xfs), (m) => m[0]).forEach((xf, index) => {\n    if (/horizontal\\s*=\\s*[\"']centerContinuous[\"']/.test(xf)) {\n      centered.add(String(index));\n    }\n  });\n  if (centered.size === 0) return []; // also CSV, .xls, .xlsb and .ods\n\n  // Find each sheet's XML file through the workbook's relationships.\n  const targets = {};\n  for (const tag of tags(part(\"xl/_rels/workbook.xml.rels\"), \"Relationship\")) {\n    const { Id, Target } = attributes(tag);\n    targets[Id] = Target.startsWith(\"/\") ? Target.slice(1) : \"xl/\" + Target;\n  }\n  const added = [];\n  for (const tag of tags(part(\"xl/workbook.xml\"), \"sheet\")) {\n    const { name, id } = attributes(tag);\n    const sheet = workbook.Sheets[name];\n    if (!sheet?.[\"!ref\"]) continue;\n    const centeredCells = new Set();\n    for (const cell of tags(part(targets[id]), \"c\")) {\n      const { r, s } = attributes(cell);\n      if (!r) {\n        throw new Error(`${name}: a cell has no r=\"...\" address`);\n      }\n      if (centered.has(s)) centeredCells.add(r);\n    }\n    const lastColumn = XLSX.utils.decode_range(sheet[\"!ref\"]).e.c;\n    const merges = (sheet[\"!merges\"] ??= []);\n    const mergesByRow = new Map(); // row number -> the merges that cover it\n    const remember = (m) => {\n      for (let r = m.s.r; r <= m.e.r; r++) {\n        mergesByRow.set(r, [...(mergesByRow.get(r) ?? []), m]);\n      }\n    };\n    merges.forEach(remember);\n    const isMerged = (r, c) =>\n      (mergesByRow.get(r) ?? []).some((m) => c >= m.s.c && c <= m.e.c);\n    const isEmpty = (r, c) => {\n      const cell = sheet[XLSX.utils.encode_cell({ r, c })];\n      return cell === undefined || cell.t === \"z\" || cell.v === \"\";\n    };\n    const isCentered = (r, c) =>\n      centeredCells.has(XLSX.utils.encode_cell({ r, c }));\n\n    // A label spans the empty centered cells to its right, up to the next\n    // value, the next cell that is not centered, a merge or the sheet's edge.\n    for (const address of centeredCells) {\n      const { r, c } = XLSX.utils.decode_cell(address);\n      if (isEmpty(r, c) || isMerged(r, c)) continue;\n      let end = c;\n      while (end < lastColumn && isCentered(r, end + 1) && isEmpty(r, end + 1)\n        && !isMerged(r, end + 1)) end++;\n      if (end === c) continue;\n      const span = { s: { r, c }, e: { r, c: end } };\n      merges.push(span);\n      remember(span);\n      added.push(`${name}!${XLSX.utils.encode_range(span)}`);\n    }\n  }\n  return added;\n}\n".includes("export function addCenterAcrossMerges(workbook)"));
+});
+ok("ca: every case in the post's table gives the spans it lists", () => {
+  const workbook = readBook(fixture("center-across-cases.xlsx"));
+  const added = addCenterAcrossMerges(workbook);
+  const post = fs.readFileSync(path.join(__dirname, "..", "content", "posts", "read-excel-center-across-selection-sheetjs.html"), "utf8");
+  const table = post.slice(post.indexOf('<table aria-label="Cases'), post.indexOf("</table>", post.indexOf('<table aria-label="Cases')));
+  const listed = [...table.matchAll(/<code>((?:Cases|P&amp;L)![A-Z]+\d+:[A-Z]+\d+)<\/code>/g)].map((m) => m[1].replace("&amp;", "&"));
+  assert.deepStrictEqual([...listed].sort(), [...added].sort());
+  assert.deepStrictEqual(added, ["P&L!A1:B1", "Cases!A1:B1", "Cases!C1:D1", "Cases!A2:B2", "Cases!B3:C3", "Cases!A4:B4", "Cases!C6:F6", "Cases!A7:B7"]);
+  // Merges already in the file are kept, and the spans are added after them.
+  const merges = workbook.Sheets.Cases["!merges"].map((m) => XLSX.utils.encode_range(m));
+  assert.deepStrictEqual(merges.slice(0, 2).sort(), ["A6:B6", "C4:D4"]);
+  assert.strictEqual(merges.length, 2 + 7);
+  // A second call adds nothing: every label is now in a merge.
+  assert.deepStrictEqual(addCenterAcrossMerges(workbook), []);
+  assert.strictEqual(workbook.Sheets.Cases["!merges"].length, 9);
+});
+ok("ca: a span stops at the sheet's stored range", () => {
+  const workbook = readBook(fixture("center-across-cases.xlsx"));
+  workbook.Sheets.Cases["!ref"] = "A1:D7"; // as if columns E and F were outside the table
+  assert(addCenterAcrossMerges(workbook).includes("Cases!C6:D6"));
+});
+ok("ca: files with nothing to read give [] and are left unchanged", () => {
+  const src = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(src, XLSX.utils.aoa_to_sheet([["Q1", ""], ["Revenue", "Cost"]]), "S");
+  for (const bookType of ["csv", "xls", "xlsb", "ods", "xlsx"]) {
+    const workbook = readBook(XLSX.write(src, { type: "buffer", bookType }));
+    assert.deepStrictEqual(addCenterAcrossMerges(workbook), [], bookType);
+    assert.deepStrictEqual(workbook.Sheets[workbook.SheetNames[0]]["!merges"] ?? [], [], bookType);
+  }
+  // Read without { bookFiles: true }, the file's XML is not available: nothing is found.
+  const plain = XLSX.read(fixture("sales-center-across.xlsx"));
+  assert.strictEqual(plain.files, undefined);
+  assert.deepStrictEqual(addCenterAcrossMerges(plain), []);
+  // A file with merges but no Center Across Selection.
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(fixture("sales-two-row-header.xlsx"))), []);
+  // LibreOffice 24.2 saves Center Across Selection as plain "center": the span is gone.
+  const lo = readBook(fixture("sales-center-across-libreoffice.xlsx"));
+  assert(lo.files["xl/styles.xml"].content.toString().includes('horizontal="center"'));
+  assert(!lo.files["xl/styles.xml"].content.toString().includes("centerContinuous"));
+  assert.deepStrictEqual(addCenterAcrossMerges(lo), []);
+});
+ok("ca: XML written another way gives the same spans", () => {
+  const bytes = fixture("center-across-cases.xlsx");
+  const expected = addCenterAcrossMerges(readBook(bytes));
+  // Namespace prefixes on every element, and single-quoted attributes.
+  const prefixed = rezip(bytes, (name, xml) => {
+    if (!/^xl\/(styles|workbook|worksheets\/sheet\d)\.xml$|workbook\.xml\.rels$/.test(name)) return;
+    return xml.replace(/<(\/?)(?!\?)([A-Za-z]\w*)(?=[\s>\/])/g, "<$1x:$2").replace(/xmlns="/g, 'xmlns:x="')
+      .replace(/(\s[\w:]+)="([^"]*)"/g, "$1='$2'");
+  });
+  const book = readBook(prefixed);
+  assert.deepStrictEqual(book.SheetNames, ["P&L", "Cases"]);
+  assert.deepStrictEqual(addCenterAcrossMerges(book), expected);
+  // Relative relationship targets instead of absolute ones.
+  const relative = rezip(bytes, (name, xml) => name.endsWith("workbook.xml.rels") ? xml.replace(/Target="\/xl\//g, 'Target="') : undefined);
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(relative)), expected);
+  // A cell without its r="A1" address is refused rather than guessed.
+  const noAddress = rezip(bytes, (name, xml) => name === "xl/worksheets/sheet2.xml" ? xml.replace('<c r="B2"', "<c") : undefined);
+  assert.throws(() => addCenterAcrossMerges(readBook(noAddress)), /^Error: Cases: a cell has no r="\.\.\." address$/);
+});
+ok("ca: runs in Chromium with the browser build of SheetJS", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch { console.log("  (skipped: playwright not installed)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent("<!doctype html><title>t</title>");
+    await page.addScriptTag({ path: path.join(path.dirname(require.resolve(process.env.XLSX_MODULE || "xlsx")), "dist", "xlsx.full.min.js") });
+    const added = await page.evaluate(([src, bytes]) => {
+      const fn = new Function("XLSX", src + "\nreturn addCenterAcrossMerges;")(window.XLSX);
+      return fn(XLSX.read(new Uint8Array(bytes).buffer, { bookFiles: true }));
+    }, ["\n// Excel's Center Across Selection shows a label over several cells without\n// merging them, and SheetJS does not report cell alignment. This function\n// reads the alignment from the file's own XML and adds each such span to the\n// sheet's \"!merges\", so the rest of your code can treat it as a merge.\n// Read the file with { bookFiles: true }. Returns the spans it added.\nfunction addCenterAcrossMerges(workbook) {\n  const part = (path) => {\n    const content = workbook.files?.[path]?.content;\n    return content ? new TextDecoder().decode(new Uint8Array(content)) : \"\";\n  };\n  const attributes = (tag) => {\n    const found = {};\n    for (const [, key, double, single] of\n      tag.matchAll(/([\\w:.-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/g)) {\n      found[key.replace(/^\\w+:/, \"\")] = (double ?? single)\n        .replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\").replace(/&quot;/g, '\"')\n        .replace(/&apos;/g, \"'\").replace(/&amp;/g, \"&\");\n    }\n    return found;\n  };\n  // XML tags, with or without a namespace prefix such as \"x:\".\n  const tags = (xml, name) =>\n    Array.from(xml.matchAll(new RegExp(`<(?:\\\\w+:)?${name}\\\\b[^>]*>`, \"g\")),\n      (m) => m[0]);\n\n  // A cell's s=\"3\" points to the fourth entry of <cellXfs> in styles.xml.\n  const formats = /<(?:\\w+:)?cellXfs\\b[\\s\\S]*?<\\/(?:\\w+:)?cellXfs>/\n    .exec(part(\"xl/styles.xml\"))?.[0] ?? \"\";\n  const centered = new Set();\n  const xfs = /<(?:\\w+:)?xf\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?xf>)/g;\n  Array.from(formats.matchAll(xfs), (m) => m[0]).forEach((xf, index) => {\n    if (/horizontal\\s*=\\s*[\"']centerContinuous[\"']/.test(xf)) {\n      centered.add(String(index));\n    }\n  });\n  if (centered.size === 0) return []; // also CSV, .xls, .xlsb and .ods\n\n  // Find each sheet's XML file through the workbook's relationships.\n  const targets = {};\n  for (const tag of tags(part(\"xl/_rels/workbook.xml.rels\"), \"Relationship\")) {\n    const { Id, Target } = attributes(tag);\n    targets[Id] = Target.startsWith(\"/\") ? Target.slice(1) : \"xl/\" + Target;\n  }\n  const added = [];\n  for (const tag of tags(part(\"xl/workbook.xml\"), \"sheet\")) {\n    const { name, id } = attributes(tag);\n    const sheet = workbook.Sheets[name];\n    if (!sheet?.[\"!ref\"]) continue;\n    const centeredCells = new Set();\n    for (const cell of tags(part(targets[id]), \"c\")) {\n      const { r, s } = attributes(cell);\n      if (!r) {\n        throw new Error(`${name}: a cell has no r=\"...\" address`);\n      }\n      if (centered.has(s)) centeredCells.add(r);\n    }\n    const lastColumn = XLSX.utils.decode_range(sheet[\"!ref\"]).e.c;\n    const merges = (sheet[\"!merges\"] ??= []);\n    const mergesByRow = new Map(); // row number -> the merges that cover it\n    const remember = (m) => {\n      for (let r = m.s.r; r <= m.e.r; r++) {\n        mergesByRow.set(r, [...(mergesByRow.get(r) ?? []), m]);\n      }\n    };\n    merges.forEach(remember);\n    const isMerged = (r, c) =>\n      (mergesByRow.get(r) ?? []).some((m) => c >= m.s.c && c <= m.e.c);\n    const isEmpty = (r, c) => {\n      const cell = sheet[XLSX.utils.encode_cell({ r, c })];\n      return cell === undefined || cell.t === \"z\" || cell.v === \"\";\n    };\n    const isCentered = (r, c) =>\n      centeredCells.has(XLSX.utils.encode_cell({ r, c }));\n\n    // A label spans the empty centered cells to its right, up to the next\n    // value, the next cell that is not centered, a merge or the sheet's edge.\n    for (const address of centeredCells) {\n      const { r, c } = XLSX.utils.decode_cell(address);\n      if (isEmpty(r, c) || isMerged(r, c)) continue;\n      let end = c;\n      while (end < lastColumn && isCentered(r, end + 1) && isEmpty(r, end + 1)\n        && !isMerged(r, end + 1)) end++;\n      if (end === c) continue;\n      const span = { s: { r, c }, e: { r, c: end } };\n      merges.push(span);\n      remember(span);\n      added.push(`${name}!${XLSX.utils.encode_range(span)}`);\n    }\n  }\n  return added;\n}\n", [...fixture("center-across-cases.xlsx")]]);
+    assert.deepStrictEqual(added, addCenterAcrossMerges(readBook(fixture("center-across-cases.xlsx"))));
+  } finally { await browser.close(); }
+});
+ok("ca: 20,000 rows with a centered label in each take under a second", () => {
+  const rows = 20000;
+  let sheetXml = "";
+  for (let r = 1; r <= rows; r++) sheetXml += `<row r="${r}"><c r="A${r}" s="1" t="inlineStr"><is><t>L${r}</t></is></c><c r="B${r}" s="1"/><c r="C${r}"><v>${r}</v></c></row>`;
+  const big = rezip(fixture("sales-center-across.xlsx"), (name, xml) => name === "xl/worksheets/sheet1.xml"
+    ? xml.replace(/<sheetData>[\s\S]*<\/sheetData>/, `<sheetData>${sheetXml}</sheetData>`).replace(/<mergeCells[\s\S]*?<\/mergeCells>/, "").replace(/<dimension ref="[^"]*"/, `<dimension ref="A1:C${rows}"`)
+    : undefined);
+  const workbook = readBook(big);
+  const start = Date.now();
+  const added = addCenterAcrossMerges(workbook);
+  assert.strictEqual(added.length, rows);
+  assert.strictEqual(added[rows - 1], `Sales!A${rows}:B${rows}`);
+  assert(Date.now() - start < 1000, `${Date.now() - start} ms`);
+});
+ok("ca: snippets have no invisible characters", () => {
+  for (const s of ["// Sales.xlsx: \"Q1\" in C1 and \"Q2\" in E1 use Center Across Selection over\n// C1:D1 and E1:F1. \"Region\" and \"Rep\" are merged down (A1:A2, B1:B2).\nconst workbook = XLSX.read(data, { cellStyles: true });\nconst sheet = workbook.Sheets.Sales;\nsheet[\"!merges\"].length; // 2  (A1:A2 and B1:B2 only)\nsheet.C1.v;              // 'Q1'\nsheet.D1?.v;             // undefined  (nothing says \"Q1\" covers D1)\n", "// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\nimport * as XLSX from \"xlsx\";\n\n// Excel's Center Across Selection shows a label over several cells without\n// merging them, and SheetJS does not report cell alignment. This function\n// reads the alignment from the file's own XML and adds each such span to the\n// sheet's \"!merges\", so the rest of your code can treat it as a merge.\n// Read the file with { bookFiles: true }. Returns the spans it added.\nexport function addCenterAcrossMerges(workbook) {\n  const part = (path) => {\n    const content = workbook.files?.[path]?.content;\n    return content ? new TextDecoder().decode(new Uint8Array(content)) : \"\";\n  };\n  const attributes = (tag) => {\n    const found = {};\n    for (const [, key, double, single] of\n      tag.matchAll(/([\\w:.-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/g)) {\n      found[key.replace(/^\\w+:/, \"\")] = (double ?? single)\n        .replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\").replace(/&quot;/g, '\"')\n        .replace(/&apos;/g, \"'\").replace(/&amp;/g, \"&\");\n    }\n    return found;\n  };\n  // XML tags, with or without a namespace prefix such as \"x:\".\n  const tags = (xml, name) =>\n    Array.from(xml.matchAll(new RegExp(`<(?:\\\\w+:)?${name}\\\\b[^>]*>`, \"g\")),\n      (m) => m[0]);\n\n  // A cell's s=\"3\" points to the fourth entry of <cellXfs> in styles.xml.\n  const formats = /<(?:\\w+:)?cellXfs\\b[\\s\\S]*?<\\/(?:\\w+:)?cellXfs>/\n    .exec(part(\"xl/styles.xml\"))?.[0] ?? \"\";\n  const centered = new Set();\n  const xfs = /<(?:\\w+:)?xf\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/(?:\\w+:)?xf>)/g;\n  Array.from(formats.matchAll(xfs), (m) => m[0]).forEach((xf, index) => {\n    if (/horizontal\\s*=\\s*[\"']centerContinuous[\"']/.test(xf)) {\n      centered.add(String(index));\n    }\n  });\n  if (centered.size === 0) return []; // also CSV, .xls, .xlsb and .ods\n\n  // Find each sheet's XML file through the workbook's relationships.\n  const targets = {};\n  for (const tag of tags(part(\"xl/_rels/workbook.xml.rels\"), \"Relationship\")) {\n    const { Id, Target } = attributes(tag);\n    targets[Id] = Target.startsWith(\"/\") ? Target.slice(1) : \"xl/\" + Target;\n  }\n  const added = [];\n  for (const tag of tags(part(\"xl/workbook.xml\"), \"sheet\")) {\n    const { name, id } = attributes(tag);\n    const sheet = workbook.Sheets[name];\n    if (!sheet?.[\"!ref\"]) continue;\n    const centeredCells = new Set();\n    for (const cell of tags(part(targets[id]), \"c\")) {\n      const { r, s } = attributes(cell);\n      if (!r) {\n        throw new Error(`${name}: a cell has no r=\"...\" address`);\n      }\n      if (centered.has(s)) centeredCells.add(r);\n    }\n    const lastColumn = XLSX.utils.decode_range(sheet[\"!ref\"]).e.c;\n    const merges = (sheet[\"!merges\"] ??= []);\n    const mergesByRow = new Map(); // row number -> the merges that cover it\n    const remember = (m) => {\n      for (let r = m.s.r; r <= m.e.r; r++) {\n        mergesByRow.set(r, [...(mergesByRow.get(r) ?? []), m]);\n      }\n    };\n    merges.forEach(remember);\n    const isMerged = (r, c) =>\n      (mergesByRow.get(r) ?? []).some((m) => c >= m.s.c && c <= m.e.c);\n    const isEmpty = (r, c) => {\n      const cell = sheet[XLSX.utils.encode_cell({ r, c })];\n      return cell === undefined || cell.t === \"z\" || cell.v === \"\";\n    };\n    const isCentered = (r, c) =>\n      centeredCells.has(XLSX.utils.encode_cell({ r, c }));\n\n    // A label spans the empty centered cells to its right, up to the next\n    // value, the next cell that is not centered, a merge or the sheet's edge.\n    for (const address of centeredCells) {\n      const { r, c } = XLSX.utils.decode_cell(address);\n      if (isEmpty(r, c) || isMerged(r, c)) continue;\n      let end = c;\n      while (end < lastColumn && isCentered(r, end + 1) && isEmpty(r, end + 1)\n        && !isMerged(r, end + 1)) end++;\n      if (end === c) continue;\n      const span = { s: { r, c }, e: { r, c: end } };\n      merges.push(span);\n      remember(span);\n      added.push(`${name}!${XLSX.utils.encode_range(span)}`);\n    }\n  }\n  return added;\n}\n", "import * as XLSX from \"xlsx\";\nimport { addCenterAcrossMerges } from \"./add-center-across-merges.js\";\nimport { readTwoRowTable } from \"./read-two-row-table.js\";\n\nconst workbook = XLSX.read(await file.arrayBuffer(), { bookFiles: true });\nconst added = addCenterAcrossMerges(workbook);\n// added: [ 'Sales!C1:D1', 'Sales!E1:F1' ]\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\nconst { columns } = readTwoRowTable(sheet);\n// columns: Region, Rep, Q1 Revenue, Q1 Cost, Q2 Revenue, Q2 Cost\n"]) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+});
+}

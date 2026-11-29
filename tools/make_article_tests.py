@@ -1886,4 +1886,168 @@ for _k in _th_names:
 TH_TESTS = TH_TESTS.replace("%%TH_ALL_JSON%%", _json.dumps([globals()[k] for k in _th_names]))
 TH_TESTS = TH_TESTS.replace("%%XLSX_VERSION%%", "0.20.3")
 out += TH_TESTS
+
+_ca_names = ["CA_PROBLEM", "CA_ADD", "CA_EXAMPLE"]
+CA_TESTS = r"""
+// --- blog/read-excel-center-across-selection-sheetjs ---
+{
+const XLSX = require(process.env.XLSX_MODULE || "xlsx");
+const fs = require("fs");
+const path = require("path");
+%%CA_ADD_CJS%%
+%%TH_READ_CJS%%
+const fixture = (name) => fs.readFileSync(path.join(__dirname, "fixtures", name));
+const readBook = (bytes, opts = { bookFiles: true }) => XLSX.read(bytes, opts);
+const show = (v) => typeof v === "string" ? "'" + v + "'" : String(v);
+// Rebuilds an .xlsx with some of its XML parts changed, like a file from another writer.
+const rezip = (bytes, edit) => {
+  const zip = XLSX.CFB.read(bytes, { type: "buffer" });
+  for (const p of zip.FullPaths) {
+    const entry = XLSX.CFB.find(zip, p);
+    if (!entry || entry.type !== 2 || !/\.(xml|rels)$/.test(p)) continue;
+    const name = p.replace(/^Root Entry\//, "");
+    const next = edit(name, Buffer.from(entry.content).toString("utf8"));
+    if (next !== undefined) { entry.content = Buffer.from(next, "utf8"); entry.size = entry.content.length; }
+  }
+  return Buffer.from(XLSX.CFB.write(zip, { type: "buffer", fileType: "zip" }));
+};
+
+ok("ca: SheetJS %%XLSX_VERSION%%: the problem lines give what the comments say", () => {
+  assert.strictEqual(XLSX.version, "%%XLSX_VERSION%%");
+  const src = %%CA_PROBLEM_JSON%%;
+  const lines = src.split("\n").filter((l) => l && !l.startsWith("//"));
+  const setup = lines.filter((l) => l.startsWith("const ")).join("\n");
+  let checked = 0;
+  for (const line of lines.filter((l) => !l.startsWith("const "))) {
+    const m = /^(.*?);\s*\/\/ (.*?)(\s{2,}\(.*\))?$/.exec(line);
+    const got = new Function("XLSX", "data", setup + "\nreturn (" + m[1] + ");")(XLSX, fixture("sales-center-across.xlsx"));
+    assert.strictEqual(show(got), m[2].trim(), line);
+    checked++;
+  }
+  assert.strictEqual(checked, 3);
+  // Even with cellStyles, SheetJS reports no alignment for the centered cells.
+  const sheet = XLSX.read(fixture("sales-center-across.xlsx"), { cellStyles: true }).Sheets.Sales;
+  assert(!/centerContinuous|alignment|horizontal/i.test(JSON.stringify(sheet)));
+  // The alignment is in the file: C1:F1 use a format with horizontal="centerContinuous".
+  const files = readBook(fixture("sales-center-across.xlsx")).files;
+  assert(files["xl/styles.xml"].content.toString().includes('horizontal="centerContinuous"'));
+});
+ok("ca: the example gives the output in its comments", () => {
+  const src = %%CA_EXAMPLE_JSON%%;
+  const workbook = readBook(fixture("sales-center-across.xlsx"));
+  const added = addCenterAcrossMerges(workbook);
+  assert(src.includes("// added: [ " + added.map((a) => "'" + a + "'").join(", ") + " ]\n"));
+  const { columns, records } = readTwoRowTable(workbook.Sheets[workbook.SheetNames[0]]);
+  assert(src.includes("// columns: " + columns.join(", ") + "\n"));
+  assert.deepStrictEqual(records[0], { Region: "North", Rep: "Ana", "Q1 Revenue": 100, "Q1 Cost": 60, "Q2 Revenue": 120, "Q2 Cost": 70 });
+  assert.strictEqual(records.length, 3);
+  // Without the function, the same file is refused (as in the two-row header post).
+  assert.throws(() => readTwoRowTable(readBook(fixture("sales-center-across.xlsx")).Sheets.Sales), /D2: "Cost" has no group label above it/);
+  assert(src.includes("{ bookFiles: true }"));
+  assert(src.includes('from "./add-center-across-merges.js"'));
+  assert(%%CA_ADD_JSON%%.includes("export function addCenterAcrossMerges(workbook)"));
+});
+ok("ca: every case in the post's table gives the spans it lists", () => {
+  const workbook = readBook(fixture("center-across-cases.xlsx"));
+  const added = addCenterAcrossMerges(workbook);
+  const post = fs.readFileSync(path.join(__dirname, "..", "content", "posts", "read-excel-center-across-selection-sheetjs.html"), "utf8");
+  const table = post.slice(post.indexOf('<table aria-label="Cases'), post.indexOf("</table>", post.indexOf('<table aria-label="Cases')));
+  const listed = [...table.matchAll(/<code>((?:Cases|P&amp;L)![A-Z]+\d+:[A-Z]+\d+)<\/code>/g)].map((m) => m[1].replace("&amp;", "&"));
+  assert.deepStrictEqual([...listed].sort(), [...added].sort());
+  assert.deepStrictEqual(added, ["P&L!A1:B1", "Cases!A1:B1", "Cases!C1:D1", "Cases!A2:B2", "Cases!B3:C3", "Cases!A4:B4", "Cases!C6:F6", "Cases!A7:B7"]);
+  // Merges already in the file are kept, and the spans are added after them.
+  const merges = workbook.Sheets.Cases["!merges"].map((m) => XLSX.utils.encode_range(m));
+  assert.deepStrictEqual(merges.slice(0, 2).sort(), ["A6:B6", "C4:D4"]);
+  assert.strictEqual(merges.length, 2 + 7);
+  // A second call adds nothing: every label is now in a merge.
+  assert.deepStrictEqual(addCenterAcrossMerges(workbook), []);
+  assert.strictEqual(workbook.Sheets.Cases["!merges"].length, 9);
+});
+ok("ca: a span stops at the sheet's stored range", () => {
+  const workbook = readBook(fixture("center-across-cases.xlsx"));
+  workbook.Sheets.Cases["!ref"] = "A1:D7"; // as if columns E and F were outside the table
+  assert(addCenterAcrossMerges(workbook).includes("Cases!C6:D6"));
+});
+ok("ca: files with nothing to read give [] and are left unchanged", () => {
+  const src = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(src, XLSX.utils.aoa_to_sheet([["Q1", ""], ["Revenue", "Cost"]]), "S");
+  for (const bookType of ["csv", "xls", "xlsb", "ods", "xlsx"]) {
+    const workbook = readBook(XLSX.write(src, { type: "buffer", bookType }));
+    assert.deepStrictEqual(addCenterAcrossMerges(workbook), [], bookType);
+    assert.deepStrictEqual(workbook.Sheets[workbook.SheetNames[0]]["!merges"] ?? [], [], bookType);
+  }
+  // Read without { bookFiles: true }, the file's XML is not available: nothing is found.
+  const plain = XLSX.read(fixture("sales-center-across.xlsx"));
+  assert.strictEqual(plain.files, undefined);
+  assert.deepStrictEqual(addCenterAcrossMerges(plain), []);
+  // A file with merges but no Center Across Selection.
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(fixture("sales-two-row-header.xlsx"))), []);
+  // LibreOffice 24.2 saves Center Across Selection as plain "center": the span is gone.
+  const lo = readBook(fixture("sales-center-across-libreoffice.xlsx"));
+  assert(lo.files["xl/styles.xml"].content.toString().includes('horizontal="center"'));
+  assert(!lo.files["xl/styles.xml"].content.toString().includes("centerContinuous"));
+  assert.deepStrictEqual(addCenterAcrossMerges(lo), []);
+});
+ok("ca: XML written another way gives the same spans", () => {
+  const bytes = fixture("center-across-cases.xlsx");
+  const expected = addCenterAcrossMerges(readBook(bytes));
+  // Namespace prefixes on every element, and single-quoted attributes.
+  const prefixed = rezip(bytes, (name, xml) => {
+    if (!/^xl\/(styles|workbook|worksheets\/sheet\d)\.xml$|workbook\.xml\.rels$/.test(name)) return;
+    return xml.replace(/<(\/?)(?!\?)([A-Za-z]\w*)(?=[\s>\/])/g, "<$1x:$2").replace(/xmlns="/g, 'xmlns:x="')
+      .replace(/(\s[\w:]+)="([^"]*)"/g, "$1='$2'");
+  });
+  const book = readBook(prefixed);
+  assert.deepStrictEqual(book.SheetNames, ["P&L", "Cases"]);
+  assert.deepStrictEqual(addCenterAcrossMerges(book), expected);
+  // Relative relationship targets instead of absolute ones.
+  const relative = rezip(bytes, (name, xml) => name.endsWith("workbook.xml.rels") ? xml.replace(/Target="\/xl\//g, 'Target="') : undefined);
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(relative)), expected);
+  // A cell without its r="A1" address is refused rather than guessed.
+  const noAddress = rezip(bytes, (name, xml) => name === "xl/worksheets/sheet2.xml" ? xml.replace('<c r="B2"', "<c") : undefined);
+  assert.throws(() => addCenterAcrossMerges(readBook(noAddress)), /^Error: Cases: a cell has no r="\.\.\." address$/);
+});
+ok("ca: runs in Chromium with the browser build of SheetJS", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch { console.log("  (skipped: playwright not installed)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent("<!doctype html><title>t</title>");
+    await page.addScriptTag({ path: path.join(path.dirname(require.resolve(process.env.XLSX_MODULE || "xlsx")), "dist", "xlsx.full.min.js") });
+    const added = await page.evaluate(([src, bytes]) => {
+      const fn = new Function("XLSX", src + "\nreturn addCenterAcrossMerges;")(window.XLSX);
+      return fn(XLSX.read(new Uint8Array(bytes).buffer, { bookFiles: true }));
+    }, [%%CA_ADD_CJS_JSON%%, [...fixture("center-across-cases.xlsx")]]);
+    assert.deepStrictEqual(added, addCenterAcrossMerges(readBook(fixture("center-across-cases.xlsx"))));
+  } finally { await browser.close(); }
+});
+ok("ca: 20,000 rows with a centered label in each take under a second", () => {
+  const rows = 20000;
+  let sheetXml = "";
+  for (let r = 1; r <= rows; r++) sheetXml += `<row r="${r}"><c r="A${r}" s="1" t="inlineStr"><is><t>L${r}</t></is></c><c r="B${r}" s="1"/><c r="C${r}"><v>${r}</v></c></row>`;
+  const big = rezip(fixture("sales-center-across.xlsx"), (name, xml) => name === "xl/worksheets/sheet1.xml"
+    ? xml.replace(/<sheetData>[\s\S]*<\/sheetData>/, `<sheetData>${sheetXml}</sheetData>`).replace(/<mergeCells[\s\S]*?<\/mergeCells>/, "").replace(/<dimension ref="[^"]*"/, `<dimension ref="A1:C${rows}"`)
+    : undefined);
+  const workbook = readBook(big);
+  const start = Date.now();
+  const added = addCenterAcrossMerges(workbook);
+  assert.strictEqual(added.length, rows);
+  assert.strictEqual(added[rows - 1], `Sales!A${rows}:B${rows}`);
+  assert(Date.now() - start < 1000, `${Date.now() - start} ms`);
+});
+ok("ca: snippets have no invisible characters", () => {
+  for (const s of %%CA_ALL_JSON%%) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+});
+}
+"""
+CA_ADD_CJS = CA_ADD.replace('// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\nimport * as XLSX from "xlsx";\n', '').replace("export function", "function")
+assert CA_ADD_CJS != CA_ADD and "export" not in CA_ADD_CJS and "import" not in CA_ADD_CJS
+CA_TESTS = CA_TESTS.replace("%%CA_ADD_CJS_JSON%%", _json.dumps(CA_ADD_CJS))
+CA_TESTS = CA_TESTS.replace("%%CA_ADD_CJS%%", CA_ADD_CJS).replace("%%TH_READ_CJS%%", TH_READ_CJS)
+for _k in _ca_names:
+    CA_TESTS = CA_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+CA_TESTS = CA_TESTS.replace("%%CA_ALL_JSON%%", _json.dumps([globals()[k] for k in _ca_names]))
+CA_TESTS = CA_TESTS.replace("%%XLSX_VERSION%%", "0.20.3")
+out += CA_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)
