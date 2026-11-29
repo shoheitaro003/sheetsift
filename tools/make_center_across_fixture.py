@@ -20,6 +20,7 @@ CASES = [
     (5, {"A": "Alone", "B": "x"}, "AB"),         # nothing: B5 has a value
     (6, {"A": "Kept", "C": "Wide"}, "ABCDEF"),   # A6:A6 merged already; C6:F6
     (7, {"A": 2026}, "AB"),                      # A7:B7: a number label
+    (8, {"A": "Tall"}, "AB"),                    # nothing: A8 is merged down to A9
 ]
 for row, values, centered in CASES:
     for col in centered:
@@ -28,6 +29,7 @@ for row, values, centered in CASES:
         ws[f"{col}{row}"] = value
 ws.merge_cells("C4:D4")
 ws.merge_cells("A6:B6")
+ws.merge_cells("A8:A9")
 ws["A1"].font = Font(bold=True)  # another centered format: bold and centered across
 ws["A1"].alignment = across
 

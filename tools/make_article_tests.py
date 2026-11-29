@@ -1937,15 +1937,28 @@ ok("ca: the example gives the output in its comments", () => {
   const workbook = readBook(fixture("sales-center-across.xlsx"));
   const added = addCenterAcrossMerges(workbook);
   assert(src.includes("// added: [ " + added.map((a) => "'" + a + "'").join(", ") + " ]\n"));
-  const { columns, records } = readTwoRowTable(workbook.Sheets[workbook.SheetNames[0]]);
-  assert(src.includes("// columns: " + columns.join(", ") + "\n"));
-  assert.deepStrictEqual(records[0], { Region: "North", Rep: "Ana", "Q1 Revenue": 100, "Q1 Cost": 60, "Q2 Revenue": 120, "Q2 Cost": 70 });
-  assert.strictEqual(records.length, 3);
-  // Without the function, the same file is refused (as in the two-row header post).
-  assert.throws(() => readTwoRowTable(readBook(fixture("sales-center-across.xlsx")).Sheets.Sales), /D2: "Cost" has no group label above it/);
+  const merges = workbook.Sheets.Sales["!merges"].map((m) => XLSX.utils.encode_range(m));
+  assert(src.includes("\n// [ " + merges.map((a) => "'" + a + "'").join(", ") + " ]\n"));
   assert(src.includes("{ bookFiles: true }"));
   assert(src.includes('from "./add-center-across-merges.js"'));
   assert(%%CA_ADD_JSON%%.includes("export function addCenterAcrossMerges(workbook)"));
+});
+ok("ca: with the spans added, readTwoRowTable from the two-row header post reads the file", () => {
+  assert.throws(() => readTwoRowTable(readBook(fixture("sales-center-across.xlsx")).Sheets.Sales), /D2: "Cost" has no group label above it/);
+  const workbook = readBook(fixture("sales-center-across.xlsx"));
+  addCenterAcrossMerges(workbook);
+  const { columns, records } = readTwoRowTable(workbook.Sheets.Sales);
+  assert.deepStrictEqual(columns, ["Region", "Rep", "Q1 Revenue", "Q1 Cost", "Q2 Revenue", "Q2 Cost"]);
+  assert.deepStrictEqual(records[0], { Region: "North", Rep: "Ana", "Q1 Revenue": 100, "Q1 Cost": 60, "Q2 Revenue": 120, "Q2 Cost": 70 });
+  assert.strictEqual(records.length, 3);
+});
+ok("ca: sheet_to_json ignores the added merges, and writing the workbook makes them real merges", () => {
+  const workbook = readBook(fixture("sales-center-across.xlsx"));
+  addCenterAcrossMerges(workbook);
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets.Sales, { header: 1, defval: "" });
+  assert.deepStrictEqual(rows[0], ["Region", "Rep", "Q1", "", "Q2", ""]);
+  const back = XLSX.read(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
+  assert(back.Sheets.Sales["!merges"].map((m) => XLSX.utils.encode_range(m)).includes("C1:D1"));
 });
 ok("ca: every case in the post's table gives the spans it lists", () => {
   const workbook = readBook(fixture("center-across-cases.xlsx"));
@@ -1957,11 +1970,11 @@ ok("ca: every case in the post's table gives the spans it lists", () => {
   assert.deepStrictEqual(added, ["P&L!A1:B1", "Cases!A1:B1", "Cases!C1:D1", "Cases!A2:B2", "Cases!B3:C3", "Cases!A4:B4", "Cases!C6:F6", "Cases!A7:B7"]);
   // Merges already in the file are kept, and the spans are added after them.
   const merges = workbook.Sheets.Cases["!merges"].map((m) => XLSX.utils.encode_range(m));
-  assert.deepStrictEqual(merges.slice(0, 2).sort(), ["A6:B6", "C4:D4"]);
-  assert.strictEqual(merges.length, 2 + 7);
+  assert.deepStrictEqual(merges.slice(0, 3).sort(), ["A6:B6", "A8:A9", "C4:D4"]);
+  assert.strictEqual(merges.length, 3 + 7);
   // A second call adds nothing: every label is now in a merge.
   assert.deepStrictEqual(addCenterAcrossMerges(workbook), []);
-  assert.strictEqual(workbook.Sheets.Cases["!merges"].length, 9);
+  assert.strictEqual(workbook.Sheets.Cases["!merges"].length, 10);
 });
 ok("ca: a span stops at the sheet's stored range", () => {
   const workbook = readBook(fixture("center-across-cases.xlsx"));
@@ -1999,13 +2012,47 @@ ok("ca: XML written another way gives the same spans", () => {
   });
   const book = readBook(prefixed);
   assert.deepStrictEqual(book.SheetNames, ["P&L", "Cases"]);
+  assert.strictEqual(book.Sheets.Cases.A6.v, "Kept");
+  // This test is about our XML reading, so give the sheet the merges SheetJS reads
+  // from the original file (it may not read every prefixed <mergeCell>).
+  book.Sheets.Cases["!merges"] = readBook(bytes).Sheets.Cases["!merges"];
   assert.deepStrictEqual(addCenterAcrossMerges(book), expected);
   // Relative relationship targets instead of absolute ones.
   const relative = rezip(bytes, (name, xml) => name.endsWith("workbook.xml.rels") ? xml.replace(/Target="\/xl\//g, 'Target="') : undefined);
   assert.deepStrictEqual(addCenterAcrossMerges(readBook(relative)), expected);
-  // A cell without its r="A1" address is refused rather than guessed.
-  const noAddress = rezip(bytes, (name, xml) => name === "xl/worksheets/sheet2.xml" ? xml.replace('<c r="B2"', "<c") : undefined);
-  assert.throws(() => addCenterAcrossMerges(readBook(noAddress)), /^Error: Cases: a cell has no r="\.\.\." address$/);
+  // Rows and cells without their r="..." address follow the previous one.
+  // Only addresses that the rule gives back are removed: rows are numbered 1, 2, 3...,
+  // and a cell loses r="..." when it directly follows the previous cell in its row.
+  let removed = 0;
+  const noAddress = rezip(bytes, (name, xml) => {
+    if (!name.startsWith("xl/worksheets/")) return;
+    let previous = -1;
+    return xml.replace(/<row r="\d+"/g, () => { previous = -1; removed++; return "<row"; })
+      .replace(/<row|<c r="([A-Z]+)\d+"/g, (m, col) => {
+        if (m === "<row") { previous = -1; return m; }
+        const c = XLSX.utils.decode_col(col);
+        const keep = c !== previous + 1;
+        previous = c;
+        if (!keep) removed++;
+        return keep ? m : "<c";
+      });
+  });
+  assert(removed > 20, removed);
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(noAddress)), expected);
+  // A sheet name written with a numeric character reference, and ">" inside an attribute value.
+  const escaped = rezip(bytes, (name, xml) => {
+    if (name === "xl/workbook.xml") return xml.replace('name="P&amp;L"', 'name="P&#x26;L"');
+    if (name.startsWith("xl/worksheets/") && xml.includes('r="F6"')) {
+      return xml.replace('<c r="B1"', '<c note="a>b" r="B1"');
+    }
+  });
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(escaped)), expected);
+  // Cells without s="..." use the first format; here that format centers across.
+  const firstFormat = rezip(fixture("sales-center-across.xlsx"), (name, xml) => {
+    if (name === "xl/styles.xml") return xml.replace(/(<cellXfs[^>]*>)<xf ([^>]*?)\/>/, '$1<xf $2><alignment horizontal="centerContinuous"/></xf>');
+    if (name === "xl/worksheets/sheet1.xml") return xml.replace(/ s="1"/g, "");
+  });
+  assert.deepStrictEqual(addCenterAcrossMerges(readBook(firstFormat)), ["Sales!C1:D1", "Sales!E1:F1"]);
 });
 ok("ca: runs in Chromium with the browser build of SheetJS", async () => {
   let chromium;
@@ -2034,6 +2081,23 @@ ok("ca: 20,000 rows with a centered label in each take under a second", () => {
   const added = addCenterAcrossMerges(workbook);
   assert.strictEqual(added.length, rows);
   assert.strictEqual(added[rows - 1], `Sales!A${rows}:B${rows}`);
+  assert(Date.now() - start < 1000, `${Date.now() - start} ms`);
+});
+ok("ca: one row with 5,000 centered labels takes under a second", () => {
+  const labels = 5000;
+  let cells = "";
+  for (let i = 0; i < labels; i++) {
+    const a = XLSX.utils.encode_cell({ r: 0, c: 2 * i }), b = XLSX.utils.encode_cell({ r: 0, c: 2 * i + 1 });
+    cells += `<c r="${a}" s="1" t="inlineStr"><is><t>G${i}</t></is></c><c r="${b}" s="1"/>`;
+  }
+  const last = XLSX.utils.encode_cell({ r: 0, c: 2 * labels - 1 });
+  const wide = rezip(fixture("sales-center-across.xlsx"), (name, xml) => name === "xl/worksheets/sheet1.xml"
+    ? xml.replace(/<sheetData>[\s\S]*<\/sheetData>/, `<sheetData><row r="1">${cells}</row></sheetData>`).replace(/<mergeCells[\s\S]*?<\/mergeCells>/, "").replace(/<dimension ref="[^"]*"/, `<dimension ref="A1:${last}"`)
+    : undefined);
+  const workbook = readBook(wide);
+  const start = Date.now();
+  const added = addCenterAcrossMerges(workbook);
+  assert.strictEqual(added.length, labels);
   assert(Date.now() - start < 1000, `${Date.now() - start} ms`);
 });
 ok("ca: snippets have no invisible characters", () => {

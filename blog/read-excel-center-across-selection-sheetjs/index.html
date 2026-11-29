@@ -29,10 +29,11 @@
 <h1>Read Excel Center Across Selection labels in SheetJS</h1>
 <p class="meta"><time datetime="2026-11-29">2026-11-29</time></p>
 <p>A user uploads a sales report where "Q1" sits centered over two columns, Revenue and Cost. In Excel it looks merged. But it was formatted with <em>Center Across Selection</em>, which is not a merge, so SheetJS reports "Q1" in one cell and nothing over the second column. Code that handles merged headers then refuses the file or names the columns wrong.</p>
-<p>By the end of this post you will have <code>addCenterAcrossMerges(workbook)</code>, one function that needs only SheetJS. It finds these centered labels in the .xlsx file and adds each one to the sheet's list of merges, so the code you already have for merged cells handles them too. Every result below is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> (the tests named <code>ca:</code>) in Node 22 with SheetJS 0.20.3, and once in Chromium.</p>
+<p>By the end of this post you will have <code>addCenterAcrossMerges(workbook)</code>, one function that needs only SheetJS. It finds these centered labels in the .xlsx file and adds each one to the sheet's list of merges, <code>sheet["!merges"]</code>, so your own code that handles merged cells handles them too. Every result below is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> (the tests named <code>ca:</code>) in Node 22 with SheetJS 0.20.3, and one test runs the function in Chromium through Playwright.</p>
+<p>One limit up front: our test files were written by openpyxl, a Python library, following the file format standard. We have no file saved by Excel itself in the tests.</p>
 
 <h2>The problem</h2>
-<p>Center Across Selection is a horizontal alignment in Excel's Format Cells dialog: select the cells, open the Alignment tab and choose it from the Horizontal list (<a href="https://utk.teamdynamix.com/TDClient/2277/OIT-Portal/KB/ArticleDet?ID=160635">University of Tennessee help article</a>, updated 2026-03-27). The article recommends it over Merge Cells, which it calls not accessibility-friendly.</p>
+<p>Center Across Selection is a horizontal alignment in Excel's Format Cells dialog: select the cells, open the Alignment tab and choose it from the Horizontal list (<a href="https://utk.teamdynamix.com/TDClient/2277/OIT-Portal/KB/ArticleDet?ID=160635">University of Tennessee help article</a>, updated 2026-03-27).</p>
 <p>Here is the file. "Region" and "Rep" are merged down; "Q1" and "Q2" are only centered across:</p>
 <div class="table">
 <table aria-label="Sales.xlsx, first sheet">
@@ -59,8 +60,8 @@ sheet.D1?.v;             // undefined  (nothing says &quot;Q1&quot; covers D1)
 
 <h2>Where the file keeps it</h2>
 <p>An .xlsx file is a zip of XML files. Each cell in a sheet's XML has an address and a format number, such as <code>&lt;c r="D1" s="1"/&gt;</code>. The number points to an entry in the <code>cellXfs</code> list in <code>xl/styles.xml</code>, and that entry can say <code>&lt;alignment horizontal="centerContinuous"/&gt;</code>.</p>
-<p><code>centerContinuous</code> is the file format's name for Center Across Selection (<a href="https://learn.microsoft.com/en-us/openspecs/sharepoint_protocols/ms-exspxml/fa07a819-7e3a-4a29-8c9d-5b8d2fb4121e">Microsoft's [MS-EXSPXML] specification</a>, updated 2020-10-13). The Office Open XML standard says the label is centered across multiple cells, and each cell it spans is written out with that same centered format (<a href="https://webapp.docx4java.org/OnlineDemo/ecma376/SpreadsheetML/ST_HorizontalAlignment.html">ECMA-376 reference for ST_HorizontalAlignment</a>, undated, opened 2026-11-29). So the empty D1 is in the file, with the format that marks it as part of the span.</p>
-<p>SheetJS can give you those XML files: read with <code>{ bookFiles: true }</code> and <code>workbook.files</code> maps each path in the zip to its content. The option is listed in the README of the <code>xlsx</code> package; the shape of each entry (a <code>content</code> byte array) is checked by our tests, in Node and Chromium.</p>
+<p><code>centerContinuous</code> is the file format's name for Center Across Selection (<a href="https://learn.microsoft.com/en-us/openspecs/sharepoint_protocols/ms-exspxml/fa07a819-7e3a-4a29-8c9d-5b8d2fb4121e">Microsoft's [MS-EXSPXML] specification</a>, updated 2020-10-13, maps Excel's CenterAcrossSelection to it). The Office Open XML standard says the label is centered across multiple cells, and each cell it spans is written out with that same centered format (<a href="https://webapp.docx4java.org/OnlineDemo/ecma376/SpreadsheetML/ST_HorizontalAlignment.html">ECMA-376 reference for ST_HorizontalAlignment</a>, undated, opened 2026-11-29). So the empty D1 is in the file, with the format that marks it as part of the span.</p>
+<p>SheetJS can give you those XML files: read with <code>{ bookFiles: true }</code> and <code>workbook.files</code> maps each path in the zip, such as <code>xl/styles.xml</code>, to its content. The option is listed in the README of the <code>xlsx</code> package; the shape of each entry (a <code>content</code> byte array) is checked by our tests, in Node and Chromium.</p>
 
 <h2>The function</h2>
 <p>Save this as <code>add-center-across-merges.js</code>. The install line uses the SheetJS CDN because the <code>xlsx</code> package on the npm registry is <a href="https://registry.npmjs.org/xlsx/latest">version 0.18.5</a> (checked on 2026-11-29), older than the 0.20.3 our tests run on.</p>
@@ -70,34 +71,36 @@ import * as XLSX from &quot;xlsx&quot;;
 // Excel&#x27;s Center Across Selection shows a label over several cells without
 // merging them, and SheetJS does not report cell alignment. This function
 // reads the alignment from the file&#x27;s own XML and adds each such span to the
-// sheet&#x27;s &quot;!merges&quot;, so the rest of your code can treat it as a merge.
+// sheet&#x27;s &quot;!merges&quot;, so code that reads merges sees it as one.
 // Read the file with { bookFiles: true }. Returns the spans it added.
 export function addCenterAcrossMerges(workbook) {
   const part = (path) =&gt; {
     const content = workbook.files?.[path]?.content;
-    return content ? new TextDecoder().decode(new Uint8Array(content)) : &quot;&quot;;
+    return content ? new TextDecoder().decode(Uint8Array.from(content)) : &quot;&quot;;
   };
+  // Start tags such as &lt;c r=&quot;D1&quot; s=&quot;1&quot;/&gt;, with or without a prefix like &quot;x:&quot;.
+  const tags = (xml, names) =&gt; Array.from(xml.matchAll(new RegExp(
+    `&lt;(?:\\w+:)?(${names})\\b(?:&quot;[^&quot;]*&quot;|&#x27;[^&#x27;]*&#x27;|[^&gt;&quot;&#x27;])*&gt;`, &quot;g&quot;)),
+    (m) =&gt; ({ name: m[1], tag: m[0] }));
   const attributes = (tag) =&gt; {
     const found = {};
     for (const [, key, double, single] of
       tag.matchAll(/([\w:.-]+)\s*=\s*(?:&quot;([^&quot;]*)&quot;|&#x27;([^&#x27;]*)&#x27;)/g)) {
       found[key.replace(/^\w+:/, &quot;&quot;)] = (double ?? single)
+        .replace(/&amp;#x([\da-f]+);/gi, (_, n) =&gt; String.fromCodePoint(parseInt(n, 16)))
+        .replace(/&amp;#(\d+);/g, (_, n) =&gt; String.fromCodePoint(Number(n)))
         .replace(/&amp;lt;/g, &quot;&lt;&quot;).replace(/&amp;gt;/g, &quot;&gt;&quot;).replace(/&amp;quot;/g, &#x27;&quot;&#x27;)
         .replace(/&amp;apos;/g, &quot;&#x27;&quot;).replace(/&amp;amp;/g, &quot;&amp;&quot;);
     }
     return found;
   };
-  // XML tags, with or without a namespace prefix such as &quot;x:&quot;.
-  const tags = (xml, name) =&gt;
-    Array.from(xml.matchAll(new RegExp(`&lt;(?:\\w+:)?${name}\\b[^&gt;]*&gt;`, &quot;g&quot;)),
-      (m) =&gt; m[0]);
 
-  // A cell&#x27;s s=&quot;3&quot; points to the fourth entry of &lt;cellXfs&gt; in styles.xml.
+  // A cell&#x27;s s=&quot;1&quot; points to the second entry of &lt;cellXfs&gt; in styles.xml.
   const formats = /&lt;(?:\w+:)?cellXfs\b[\s\S]*?&lt;\/(?:\w+:)?cellXfs&gt;/
     .exec(part(&quot;xl/styles.xml&quot;))?.[0] ?? &quot;&quot;;
+  const entries = /&lt;(?:\w+:)?xf\b[^&gt;]*?(?:\/&gt;|&gt;[\s\S]*?&lt;\/(?:\w+:)?xf&gt;)/g;
   const centered = new Set();
-  const xfs = /&lt;(?:\w+:)?xf\b[^&gt;]*?(?:\/&gt;|&gt;[\s\S]*?&lt;\/(?:\w+:)?xf&gt;)/g;
-  Array.from(formats.matchAll(xfs), (m) =&gt; m[0]).forEach((xf, index) =&gt; {
+  Array.from(formats.matchAll(entries), (m) =&gt; m[0]).forEach((xf, index) =&gt; {
     if (/horizontal\s*=\s*[&quot;&#x27;]centerContinuous[&quot;&#x27;]/.test(xf)) {
       centered.add(String(index));
     }
@@ -106,29 +109,40 @@ export function addCenterAcrossMerges(workbook) {
 
   // Find each sheet&#x27;s XML file through the workbook&#x27;s relationships.
   const targets = {};
-  for (const tag of tags(part(&quot;xl/_rels/workbook.xml.rels&quot;), &quot;Relationship&quot;)) {
+  for (const { tag } of tags(part(&quot;xl/_rels/workbook.xml.rels&quot;), &quot;Relationship&quot;)) {
     const { Id, Target } = attributes(tag);
     targets[Id] = Target.startsWith(&quot;/&quot;) ? Target.slice(1) : &quot;xl/&quot; + Target;
   }
   const added = [];
-  for (const tag of tags(part(&quot;xl/workbook.xml&quot;), &quot;sheet&quot;)) {
+  for (const { tag } of tags(part(&quot;xl/workbook.xml&quot;), &quot;sheet&quot;)) {
     const { name, id } = attributes(tag);
     const sheet = workbook.Sheets[name];
     if (!sheet?.[&quot;!ref&quot;]) continue;
+
+    // Rows and cells may leave out their address (r=&quot;...&quot;): then each one
+    // follows the previous row or cell.
     const centeredCells = new Set();
-    for (const cell of tags(part(targets[id]), &quot;c&quot;)) {
-      const { r, s } = attributes(cell);
-      if (!r) {
-        throw new Error(`${name}: a cell has no r=&quot;...&quot; address`);
+    let row = -1, column = -1;
+    for (const { name: kind, tag: cellTag } of tags(part(targets[id]), &quot;row|c&quot;)) {
+      const { r, s = &quot;0&quot; } = attributes(cellTag);
+      if (kind === &quot;row&quot;) {
+        row = r ? Number(r) - 1 : row + 1;
+        column = -1;
+        continue;
       }
-      if (centered.has(s)) centeredCells.add(r);
+      column = r ? XLSX.utils.decode_cell(r).c : column + 1;
+      if (centered.has(s)) {
+        centeredCells.add(XLSX.utils.encode_cell({ r: row, c: column }));
+      }
     }
+
     const lastColumn = XLSX.utils.decode_range(sheet[&quot;!ref&quot;]).e.c;
     const merges = (sheet[&quot;!merges&quot;] ??= []);
     const mergesByRow = new Map(); // row number -&gt; the merges that cover it
     const remember = (m) =&gt; {
       for (let r = m.s.r; r &lt;= m.e.r; r++) {
-        mergesByRow.set(r, [...(mergesByRow.get(r) ?? []), m]);
+        if (!mergesByRow.has(r)) mergesByRow.set(r, []);
+        mergesByRow.get(r).push(m);
       }
     };
     merges.forEach(remember);
@@ -161,28 +175,34 @@ export function addCenterAcrossMerges(workbook) {
 </code></pre>
 <p>What it does, and why:</p>
 <ul>
-<li><strong>Finds the centered formats.</strong> It walks the <code>cellXfs</code> entries in order, because a cell's <code>s="1"</code> means the second entry. Any entry with <code>centerContinuous</code> counts, so a bold label over plain centered cells still works. If there are none, it stops: that is also what happens for CSV, .xls, .xlsb and .ods files, which have no <code>xl/styles.xml</code>.</li>
-<li><strong>Finds each sheet's XML.</strong> The sheet names are in <code>xl/workbook.xml</code>, and <code>xl/_rels/workbook.xml.rels</code> says which file holds each sheet. Sheet names are decoded, so a sheet called "P&amp;L" (stored as <code>P&amp;amp;L</code>) is found.</li>
-<li><strong>Collects the centered cells</strong> by their <code>r</code> address. If a cell has no address, the function throws rather than guess its position. The cell values still come from SheetJS, which has already decoded them.</li>
+<li><strong>Finds the centered formats.</strong> It walks the <code>cellXfs</code> entries in order, because a cell's <code>s="1"</code> means the second entry. Any entry with <code>centerContinuous</code> counts, so a bold label over plain centered cells still works. A cell without <code>s</code> uses the first entry. If there are none, it stops: that is also what happens for CSV, .xls, .xlsb and .ods files, which have no <code>xl/styles.xml</code>.</li>
+<li><strong>Finds each sheet's XML.</strong> The sheet names are in <code>xl/workbook.xml</code>, and <code>xl/_rels/workbook.xml.rels</code> says which file holds each sheet. Sheet names are decoded, so a sheet called "P&amp;L" (stored as <code>P&amp;amp;L</code> or <code>P&amp;#x26;L</code>) is found.</li>
+<li><strong>Collects the centered cells</strong> by their <code>r</code> address. A row or cell may leave its address out; it then follows the previous one, and a test removes every address to check this. The cell values still come from SheetJS, which has already decoded them.</li>
 <li><strong>Builds each span.</strong> From a centered cell with a value, it takes the cells to the right while they are centered and empty. It stops at the next value (the next label), a cell that is not centered, a merge or the last column of the sheet's stored range (<code>sheet["!ref"]</code>).</li>
 <li><strong>Adds the span to <code>sheet["!merges"]</code></strong> and returns its address, such as <code>Sales!C1:D1</code>. Merges already in the file are kept. A label that is already merged is left alone, so calling the function twice adds nothing the second time.</li>
 </ul>
-<p>The XML is read with regular expressions, so the same code runs in Node and the browser without an XML library. They also accept namespace prefixes (<code>&lt;x:c&gt;</code>) and single-quoted attributes; a test rewrites the fixture that way to check.</p>
+<p>The XML is read with regular expressions, so the same code runs in Node and the browser without an XML library. That is not a full XML parser: it does not skip comments or CDATA sections, which these three files normally do not contain. Tests rewrite the files with namespace prefixes (<code>&lt;x:c&gt;</code>), single-quoted attributes, a <code>&gt;</code> inside an attribute and numeric character references, and get the same spans.</p>
 
 <h2>Using it</h2>
-<p><code>file</code> is the <code>File</code> from your upload input. The example then reads the header with <code>readTwoRowTable</code> from our post on <a href="../read-two-row-excel-header-sheetjs/">two-row Excel headers</a>, which refused this file before; any code that reads <code>sheet["!merges"]</code> works the same way.</p>
+<p><code>file</code> is the <code>File</code> from your upload input.</p>
 <pre><code>import * as XLSX from &quot;xlsx&quot;;
 import { addCenterAcrossMerges } from &quot;./add-center-across-merges.js&quot;;
-import { readTwoRowTable } from &quot;./read-two-row-table.js&quot;;
 
 const workbook = XLSX.read(await file.arrayBuffer(), { bookFiles: true });
 const added = addCenterAcrossMerges(workbook);
+delete workbook.files; // the raw XML is no longer needed
 // added: [ &#x27;Sales!C1:D1&#x27;, &#x27;Sales!E1:F1&#x27; ]
 const sheet = workbook.Sheets[workbook.SheetNames[0]];
-const { columns } = readTwoRowTable(sheet);
-// columns: Region, Rep, Q1 Revenue, Q1 Cost, Q2 Revenue, Q2 Cost
+sheet[&quot;!merges&quot;].map((m) =&gt; XLSX.utils.encode_range(m));
+// [ &#x27;B1:B2&#x27;, &#x27;A1:A2&#x27;, &#x27;C1:D1&#x27;, &#x27;E1:F1&#x27; ]
 </code></pre>
-<p>Without <code>{ bookFiles: true }</code>, <code>workbook.files</code> is missing and the function returns <code>[]</code>, so keep that option next to the call. Show the <code>added</code> list in your import preview: it tells the user which labels were treated as merged.</p>
+<p>Three things to know when you use it:</p>
+<ul>
+<li><strong>Keep <code>{ bookFiles: true }</code> next to the call.</strong> Without it, <code>workbook.files</code> is missing and the function returns <code>[]</code>. The option keeps the file's XML on the workbook object, which is why the example deletes it afterwards.</li>
+<li><strong>Only code that reads <code>sheet["!merges"]</code> benefits.</strong> <code>sheet_to_json</code> ignores merges, so its first row is still <code>Region, Rep, Q1, "", Q2, ""</code>. For example, <code>readTwoRowTable</code> from our post on <a href="../read-two-row-excel-header-sheetjs/">two-row Excel headers</a> refused this file before; with the spans added it returns the columns <code>Q1 Revenue</code>, <code>Q1 Cost</code> and so on (a test checks both).</li>
+<li><strong>The workbook is changed.</strong> If you write it back with <code>XLSX.write</code>, the spans become real merges in the new file. Call the function on a workbook you only read from.</li>
+</ul>
+<p>Show the <code>added</code> list in your import preview: it tells the user which labels were treated as merged.</p>
 
 <h2>What counts as a span</h2>
 <p>Each row of our test file <code>center-across-cases.xlsx</code> is one case. "Centered" means the cell has the Center Across Selection format.</p>
@@ -197,6 +217,7 @@ const { columns } = readTwoRowTable(sheet);
 <tr><td>"Alone" in A5, "x" in B5; both centered</td><td>Nothing: there is no empty cell to cover</td></tr>
 <tr><td>"Kept" merged A6:B6, "Wide" in C6; A6:F6 centered</td><td><code>Cases!C6:F6</code>; the existing merge is kept as it is</td></tr>
 <tr><td>The number 2026 in A7; A7:B7 centered</td><td><code>Cases!A7:B7</code>: labels do not have to be text</td></tr>
+<tr><td>"Tall" merged down A8:A9; A8:B8 centered</td><td>Nothing: a label that is already merged is left as it is</td></tr>
 <tr><td>"Total" in A1 of sheet "P&amp;L"; A1:B1 centered</td><td><code>P&amp;L!A1:B1</code></td></tr>
 </tbody>
 </table>
@@ -205,11 +226,15 @@ const { columns } = readTwoRowTable(sheet);
 
 <h2>When this is not enough</h2>
 <ul>
-<li><strong>Files saved by other programs.</strong> Our fixtures were written with openpyxl following the standard; we have no file saved by Excel itself in the tests. LibreOffice 24.2 does not keep the span: when we re-saved the sales report with it, the labels became plain "center" and the function finds nothing (a test checks this). The header is then refused by merge-aware code, which is the safe outcome.</li>
+<li><strong>Files saved by other programs.</strong> LibreOffice 24.2 does not keep the span: when we re-saved the sales report with it, the labels became plain "center" and the function finds nothing (a test checks this). The header is then refused by merge-aware code, which is the safe outcome.</li>
 <li><strong>Formats without <code>xl/styles.xml</code>.</strong> Old .xls files and .xlsb files store alignment in binary records, and CSV has no formatting at all. The function returns <code>[]</code> for them.</li>
 <li><strong>Whole rows or columns formatted at once.</strong> A cell that does not appear in the sheet's XML has no <code>s</code> number of its own, so the function does not see it as centered, even if its row or column has the format.</li>
+<li><strong>Named cell styles.</strong> Only a format's own <code>&lt;alignment&gt;</code> is read. An alignment that comes only from a named style (<code>cellStyleXfs</code>) is not, and neither is the <code>applyAlignment</code> flag.</li>
+<li><strong>Unusual file layouts.</strong> The function expects the usual part names, <code>xl/workbook.xml</code> and <code>xl/styles.xml</code>, and sheet targets inside <code>xl/</code>. A file that puts them elsewhere gives <code>[]</code>, and a sheet it cannot find is skipped.</li>
+<li><strong>Right-to-left sheets.</strong> We have not checked whether Excel spans to the left on a sheet shown right to left; the function always looks to the right.</li>
+<li><strong>The table's edge.</strong> A span stops at the last column of <code>sheet["!ref"]</code>, which SheetJS takes from the file. A title centered across more columns than the data is cut there; if you change <code>!ref</code> before the call, the cut moves with it.</li>
 <li><strong>Labels in the data.</strong> Spans are added anywhere in the sheet, not only in the header, because that is what the user sees in Excel. If your code treats merges in the data differently, check the rows in <code>added</code>.</li>
-<li><strong>Speed.</strong> A test with 20,000 centered labels finishes in under a second in Node. The function reads the XML a second time on top of SheetJS, so very large files take a little longer.</li>
+<li><strong>Speed.</strong> Tests with 20,000 rows of centered labels, and with 5,000 labels in one row, each finish in under a second in Node.</li>
 </ul>
 
 <div class="cta">
