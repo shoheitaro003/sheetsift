@@ -1984,6 +1984,13 @@ ok("ca: SheetJS %%XLSX_VERSION%%: dense sheets give the same spans", () => {
   assert(Array.isArray(dense.Sheets.Cases["!data"]));
   assert.deepStrictEqual(addCenterAcrossMerges(dense), addCenterAcrossMerges(readBook(fixture("center-across-cases.xlsx"))));
 });
+ok("ca: a formula cell that shows an empty string counts as empty", () => {
+  const formula = rezip(fixture("sales-center-across.xlsx"), (name, xml) => name === "xl/worksheets/sheet1.xml"
+    ? xml.replace(/<c r="D1" s="1"[^>]*?(\/>|><\/c>)/, '<c r="D1" s="1" t="str"><f>""</f><v></v></c>') : undefined);
+  const workbook = readBook(formula);
+  assert.strictEqual(workbook.Sheets.Sales.D1.f, '""');
+  assert.deepStrictEqual(addCenterAcrossMerges(workbook), ["Sales!C1:D1", "Sales!E1:F1"]);
+});
 ok("ca: a sheet with no centered cells gets no !merges list", () => {
   const workbook = readBook(fixture("center-across-cases.xlsx"));
   delete workbook.Sheets["P&L"]["!merges"];
