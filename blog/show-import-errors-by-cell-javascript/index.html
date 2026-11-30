@@ -36,6 +36,15 @@ Seats must be between 1 and 10000: D4, D8 (2 cells; D4 is "0")</code></pre>
 <p>By the end of this post you will have the code that produces that list: field checks that return a message, <code>validateRows</code> to check every cell and give it its sheet address, <code>summarizeErrors</code> to group the results, a rule for when to import the good rows, and a copy of the user's file with a comment on each bad cell. Steps 1 to 3 are plain JavaScript and are all you need if your parser already gives you rows. Steps 4 to 6 add reading, the import decision and the commented file; they use <a href="https://docs.sheetjs.com/">SheetJS</a>, and step 4 also needs three functions from our <a href="../read-excel-dates-javascript-sheetjs/">Excel dates post</a>.</p>
 <p>Every function, and every output quoted here, is run by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> in Node 22; the HTML example also runs in Chromium.</p>
 
+<table>
+<tr><th>Function</th><th>Takes</th><th>Returns</th></tr>
+<tr><td><code>validateRows</code></td><td>rows, header row index, column mapping, field rules</td><td>one error per bad cell, the good rows, file errors</td></tr>
+<tr><td><code>summarizeErrors</code></td><td>the errors</td><td>short lines like the ones above</td></tr>
+<tr><td><code>readRows</code></td><td>an uploaded <code>File</code></td><td>rows, the workbook, and where the rows start in the sheet</td></tr>
+<tr><td><code>decideImport</code></td><td>the result of <code>validateRows</code></td><td><code>reject</code>, <code>import</code>, <code>ask</code> or <code>fix-file</code></td></tr>
+<tr><td><code>addErrorComments</code></td><td>the sheet and the errors</td><td>nothing; adds a comment to each bad cell</td></tr>
+</table>
+
 <h2>Step 1: checks that say what is wrong</h2>
 <p>A check gets the text of one cell, already trimmed, and returns either <code>{ value }</code> (the value to import) or <code>{ error }</code> (a phrase that completes the sentence "Signup date ..."). Returning the message, instead of <code>true</code> or <code>false</code>, is what lets the final list explain itself.</p>
 <pre><code>// Each check gets the trimmed cell text and returns { value } or { error }.
@@ -75,7 +84,8 @@ const FIELDS = [
   { key: &quot;signupDate&quot;, label: &quot;Signup date&quot;, check: isDate },
   { key: &quot;seats&quot;, label: &quot;Seats&quot;, check: isWholeNumber(1, 10000) },
 ];</code></pre>
-<p>Each check is strict on purpose and tells the user what it expected. <code>isDate</code> accepts only <code>2026-03-31</code>, optionally followed by a time such as <code>T13:30:00</code> (step 4 reads Excel date-time cells that way). It checks the time, so <code>T99:99:99</code> gets "is not a real time", then drops it.</p>
+<p>Each check is strict on purpose and tells the user what it expected. <code>isDate</code> accepts only <code>2026-03-31</code>, optionally followed by a time such as <code>T13:30:00</code> (step 4 reads Excel date-time cells that way). It checks the time, so <code>T99:99:99</code> gets "is not a real time", then drops it; if your field is a date and time, keep the full text instead.</p>
+<p>Other date-time forms, such as <code>2026-01-05 13:30</code> with a space, <code>2026-01-05T13:30:00Z</code> or a time with milliseconds, get "is not a date in the form 2026-03-31". Extend the pattern if your users' exports contain them.</p>
 <p><code>31/03/2026</code> gets "is not a date in the form 2026-03-31", and <code>2026-02-31</code> gets "is not a real date". The second check exists because <code>Date.UTC(2026, 1, 31)</code> does not fail: it gives 3 March, so the code compares year, month and day after the conversion. Years before 1900 get their own message, so a typo like <code>0026-01-01</code> is not called "not a real date"; set the limit your data needs. <code>isWholeNumber</code> rejects <code>1.5</code>, <code>1,000</code> and <code>1e3</code>.</p>
 <p><code>isEmail</code> only checks the shape: it accepts <code>a@b..c</code>, and it lowercases the address so that duplicates match; keep the original text if you need it. <code>trim()</code> removes spaces and no-break spaces at the ends but not a zero-width space (U+200B), so a pasted address that starts with one passes and is not seen as a duplicate. If your files contain such characters, remove them before the checks.</p>
 <p>If your users write dates as <code>31/03/2026</code> or amounts as <code>1.234,50</code>, convert those before checking; our posts on <a href="../read-excel-dates-javascript-sheetjs/">Excel dates</a> and <a href="../parse-european-number-formats-javascript/">European number formats</a> show how, and both return errors in the same <code>{ error }</code> shape.</p>
@@ -156,7 +166,7 @@ function validateRows(rows, headerIndex, columns, fields, options = {}) {
 <ul>
 <li>Arrays count from 0 and sheets from 1, so <code>rows[2]</code> is row 3.</li>
 <li>Rows above the header (a title, a blank line) still count. <code>validateRows</code> uses the index in <code>rows</code>, not the position among data rows, and blank rows are skipped without changing the numbers after them. A row counts as blank when all of its mapped columns are empty, even if a column you do not import has text.</li>
-<li>An Excel sheet's stored range does not always start at A1; in our test file it starts at B3. The reader in step 4 returns the rows from that corner and passes it back as <code>origin</code>. Without <code>origin</code>, the first bad cell in that file would be reported as B3; with it, as C5, where the user will find it. Our <a href="../detect-header-row-spreadsheet-javascript/">header row post</a> explains where this corner comes from.</li>
+<li>An Excel sheet's stored range does not always start at A1. If the table below is stored from B3, then <code>rows[0][0]</code> is cell B3, and Ken Mori's email is in C5, not B3. The reader in step 4 returns that corner as <code>origin</code>; pass it to <code>validateRows</code> and the errors name C5. Our <a href="../detect-header-row-spreadsheet-javascript/">header row post</a> explains where this corner comes from.</li>
 <li>Columns use your mapping, so a file with the columns in another order still gets the right letters, and columns you do not import are never checked.</li>
 </ul>
 <p>The result has five parts: <code>fileErrors</code> (problems with the whole file), <code>errors</code> (one per bad cell), <code>moreErrors</code> (how many errors were not kept), <code>valid</code> (the good rows with their row numbers) and <code>badRows</code>. Each error looks like this:</p>
@@ -242,9 +252,15 @@ Signup date is not a date in the form 2026-03-31: C5, C9 (2 cells; C5 is "31/03/
 Seats is not a whole number: D5 ("1.5")</code></pre>
 <p>A line shows one example cell, and the note in brackets belongs to that cell. When B4 repeats B2 and B5 repeats B3, the line is:</p>
 <pre><code>Email is a duplicate: B4:B5 (2 cells; B4 is "a@x.io", first seen in B2)</code></pre>
-<p>The comment on each cell in step 6 names its own first cell.</p>
-<p>Some details that our tests cover. Lines follow the file: by the row of their first cell, then by column, even if you add your own errors to the list out of order. A cell reported twice, for example by <code>validateRows</code> and again by your own check, counts once. Seven bad cells in <code>AB2, AB3, AB5, AB7, AB9, AB11, AB12</code> give <code>AB2:AB3, AB5, AB7, AB9 and 2 more (7 cells; ...)</code>; the "more" counts cells, not ranges.</p>
-<p>Values are quoted with <code>JSON.stringify</code>, so a line break shows as <code>\n</code> and a quote as <code>\"</code>, and values longer than 40 characters are cut. The cut counts graphemes (what a reader sees as one character, found with <code>Intl.Segmenter</code>), so an emoji made of several code points, such as a family, is never split. Empty cells have no example.</p>
+<p>Only B4's note fits on the line. In step 6, each cell's comment gets its own note, so B5's says "first seen in B3".</p>
+<p>Details that our tests cover:</p>
+<ul>
+<li>Lines follow the file: by the row of their first cell, then by column, even if you add your own errors out of order.</li>
+<li>A cell reported twice, for example by <code>validateRows</code> and again by your own check, counts once.</li>
+<li>Seven bad cells in <code>AB2, AB3, AB5, AB7, AB9, AB11, AB12</code> give <code>AB2:AB3, AB5, AB7, AB9 and 2 more (7 cells; ...)</code>; the "more" counts cells, not ranges.</li>
+<li>Values are quoted with <code>JSON.stringify</code>, so a line break shows as <code>\n</code>. Values longer than 40 characters are cut without splitting an emoji, because the cut counts graphemes (what a reader sees as one character, found with <code>Intl.Segmenter</code>).</li>
+<li>Empty cells have no example.</li>
+</ul>
 
 <h2>Step 4: read an Excel or CSV file with SheetJS</h2>
 <p>This reader returns the rows, the corner of the sheet's range as <code>origin</code>, and the workbook, which step 6 needs. It reads CSV bytes itself: in our test, SheetJS given a UTF-8 CSV without a byte order mark (BOM) turns <code>Zoë</code> into <code>ZoÃ«</code>, and the cell would then fail checks for the wrong reason. It uses <code>readCell</code>, <code>dateFormatKind</code> and <code>serialToISO</code> from our <a href="../read-excel-dates-javascript-sheetjs/">Excel dates post</a>, so date cells arrive as <code>2026-01-05</code> whatever their display format, and number cells as numbers.</p>
@@ -291,7 +307,7 @@ function readCell(cell, date1904, address) {
   return { value: cell.v };
 }</code></pre>
 <p>Number cells are checked by their stored value, not by what the cell displays. A formula result of <code>2.0000000000000004</code> shown as <code>2</code> fails <code>isWholeNumber</code> with that long value in the message; round such values in your check if your users' files contain formulas.</p>
-<p>A cell that <code>readCell</code> rejects, such as <code>#N/A</code> or the date 1900-02-29 that does not exist, becomes <code>{ error }</code>. <code>validateRows</code> reports it like any other error (<code>Seats could not be read (Excel error #N/A): E5</code>) instead of treating it as an empty cell. </p>
+<p>A cell that <code>readCell</code> rejects, such as <code>#N/A</code> or the date 1900-02-29 that does not exist, becomes <code>{ error }</code>. <code>validateRows</code> reports it like any other error (in the file stored from B3, Seats is column E: <code>Seats could not be read (Excel error #N/A): E5</code>) instead of treating it as an empty cell. </p>
 <p>CSV files come back as text, with <code>origin</code> at A1; <code>03/04/2026</code> and <code>007</code> are not converted. <code>readRows</code> decodes them as UTF-8, with or without a BOM, and throws a <code>TypeError</code> on bytes that are not UTF-8, such as a Windows-1252 export. Catch it and decode the file as our <a href="../decode-shift-jis-windows-1252-utf-16-csv-javascript/">legacy encodings post</a> shows. A line break inside a quoted CSV cell keeps the record on one row, so the addresses still match the sheet; a text editor will show that record over two lines.</p>
 <p><code>readRows</code> builds an array for every cell of the stored range, which can be much larger than the data. Above <code>maxCells</code> (2,000,000 by default) it throws instead, so show the user a message rather than freezing the page. If you parse CSV with another library, pass its rows to <code>validateRows</code> without <code>origin</code>. Each cell must be a string, a number, a boolean or empty: a <code>Date</code> object (from SheetJS with <code>cellDates</code>, for example) becomes text like <code>Mon Jan 05 2026 ...</code> and fails <code>isDate</code>.</p>
 
@@ -332,7 +348,7 @@ function addErrorComments(sheet, errors, author = &quot;Import check&quot;) {
 }</code></pre>
 <p>In our test, the downloaded file keeps the values, the number formats (such as <code>dd/mm/yyyy</code> and <code>#,##0</code>) and the range of the original. Every listed cell has its comment, including an empty cell that the code creates for it, and a duplicate's comment says where the value was first seen.</p>
 <p>A comment the user had already written on a cell is kept next to ours; how the two appear together depends on the SheetJS version and the spreadsheet app, so open a downloaded copy once to see what your users will see.</p>
-<p>Calling <code>addErrorComments</code> again, for example when the user clicks the download button twice, does not add the same comment twice. The test does not check colours, column widths, charts or formulas, which SheetJS may not write back, so present the copy as a guide and ask users to fix their original file. Only the stored errors get comments, so with more than <code>maxErrors</code> errors some cells have none: say so next to the download.</p>
+<p>Calling <code>addErrorComments</code> again, for example when the user clicks the download button twice, does not add the same comment twice. The test does not check colours, column widths, charts or formulas, which SheetJS may not write back, so present the copy as a guide and ask users to fix their original file. If the user uploaded a CSV, the copy is still an .xlsx file, and its numbers are text because <code>readRows</code> keeps CSV cells as text; Excel marks them with a small green triangle. Only the stored errors get comments, so with more than <code>maxErrors</code> errors some cells have none: say so next to the download.</p>
 
 <h2>Putting it together</h2>
 <pre><code>// The lines contain text from the user&#x27;s file: insert them as text, never as HTML.

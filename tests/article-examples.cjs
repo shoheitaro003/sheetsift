@@ -3560,6 +3560,11 @@ ok("err: comments survive a download and keep the file's values", async () => {
   const commentText = (a) => (back[a]?.c ?? []).map((c) => c.t).join(" | ");
   assert.deepStrictEqual(comments("B5"), ["Import check: Name is empty"]); // created for the comment
   assert.deepStrictEqual(comments("C5"), ["Import check: Email is not an email address"]);
+  // A CSV comes back as an .xlsx whose numbers are text.
+  const fromCsv = await readRows(errFile(Buffer.from("Name,Email,Signup date,Seats\nYui,bad,,3\n")));
+  addErrorComments(fromCsv.sheet, validateRows(fromCsv.rows, 0, ERR_COLUMNS, FIELDS).errors);
+  const csvBack = XLSX.read(XLSX.write(fromCsv.workbook, { type: "buffer", bookType: "xlsx" })).Sheets[fromCsv.workbook.SheetNames[0]];
+  assert.deepStrictEqual([csvBack.D2.t, csvBack.D2.v, csvBack.B2.c[0].t], ["s", "3", "Email is not an email address"]);
   // Each duplicate keeps its own "first seen in" note in its comment.
   const dupSheet = XLSX.utils.aoa_to_sheet([["Name", "Email"], ["A", "a@x.io"], ["B", "b@x.io"], ["C", "a@x.io"], ["D", "b@x.io"]]);
   const dupRows = XLSX.utils.sheet_to_json(dupSheet, { header: 1 });
