@@ -36,14 +36,14 @@ Seats must be between 1 and 10000: D4, D8 (2 cells; D4 is "0")</code></pre>
 <p>By the end of this post you will have the code that produces that list: field checks that return a message, <code>validateRows</code> to check every cell and give it its sheet address, <code>summarizeErrors</code> to group the results, a rule for when to import the good rows, and a copy of the user's file with a comment on each bad cell. Steps 1 to 3 are plain JavaScript and are all you need if your parser already gives you rows. Steps 4 to 6 add reading, the import decision and the commented file; they use <a href="https://docs.sheetjs.com/">SheetJS</a>, and step 4 also needs three functions from our <a href="../read-excel-dates-javascript-sheetjs/">Excel dates post</a>.</p>
 <p>Every function, and every output quoted here, is run by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> in Node 22; the HTML example also runs in Chromium.</p>
 
-<table>
-<tr><th>Function</th><th>Takes</th><th>Returns</th></tr>
-<tr><td><code>validateRows</code></td><td>rows, header row index, column mapping, field rules</td><td>one error per bad cell, the good rows, file errors</td></tr>
-<tr><td><code>summarizeErrors</code></td><td>the errors</td><td>short lines like the ones above</td></tr>
-<tr><td><code>readRows</code></td><td>an uploaded <code>File</code></td><td>rows, the workbook, and where the rows start in the sheet</td></tr>
-<tr><td><code>decideImport</code></td><td>the result of <code>validateRows</code></td><td><code>reject</code>, <code>import</code>, <code>ask</code> or <code>fix-file</code></td></tr>
-<tr><td><code>addErrorComments</code></td><td>the sheet and the errors</td><td>nothing; adds a comment to each bad cell</td></tr>
-</table>
+<p>The functions at a glance:</p>
+<ul>
+<li><code>validateRows</code> takes rows, the header row, your column mapping and field rules, and returns one error per bad cell, the good rows and any file errors.</li>
+<li><code>summarizeErrors</code> turns the errors into short lines like the ones above.</li>
+<li><code>readRows</code> reads an uploaded file into rows and says where they start in the sheet.</li>
+<li><code>decideImport</code> returns <code>reject</code>, <code>import</code>, <code>ask</code> or <code>fix-file</code>.</li>
+<li><code>addErrorComments</code> adds a comment to each bad cell of the user's file.</li>
+</ul>
 
 <h2>Step 1: checks that say what is wrong</h2>
 <p>A check gets the text of one cell, already trimmed, and returns either <code>{ value }</code> (the value to import) or <code>{ error }</code> (a phrase that completes the sentence "Signup date ..."). Returning the message, instead of <code>true</code> or <code>false</code>, is what lets the final list explain itself.</p>
