@@ -29,7 +29,8 @@ jobs:
         run: node tests/smoke.cjs
       - name: Run every code example from the articles (SheetJS 0.20.3)
         run: |
-          npm install --no-save https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+          # Install Playwright again: npm --no-save removes packages it was not asked for.
+          npm install --no-save playwright@1.47.2 https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
           node tests/article-examples.cjs
 
   live:
