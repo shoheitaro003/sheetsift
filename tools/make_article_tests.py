@@ -2108,6 +2108,12 @@ ok("err: readRows gives values and the sheet origin", async () => {
   assert.deepStrictEqual((await readRows(errFile(utf8))).rows.slice(1), [["Zo\u00eb", "K\u00f6ln"], ["\u5c71\u7530", "\u6771\u4eac"]]);
   const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), utf8]);
   assert.deepStrictEqual((await readRows(errFile(bom))).rows[0], ["Name", "City"]);
+  // A CSV that starts with "PK" is still text.
+  assert.deepStrictEqual((await readRows(errFile(Buffer.from("PK,Name\n1,Zo\u00eb\n")))).rows, [["PK", "Name"], ["1", "Zo\u00eb"]]);
+  // A Date object from another parser is not a date in the form 2026-03-31.
+  assert.deepStrictEqual(validateRows([["Name", "Email", "Signup date"], ["Yui", "yui@example.jp", new Date(Date.UTC(2026, 0, 5))]], 0, ERR_COLUMNS, FIELDS).errors.map((e) => `${e.cell} ${e.message}`), ["C2 is not a date in the form 2026-03-31"]);
+  // A row with text only in an unmapped column counts as blank.
+  assert.deepStrictEqual(validateRows([["Name", "Email", "Notes"], ["Yui", "yui@example.jp", ""], ["", "", "call back"]], 0, { name: 0, email: 1 }, FIELDS).badRows, []);
   // Windows-1252 bytes are not UTF-8: readRows throws instead of guessing.
   await assert.rejects(readRows(errFile(Buffer.from([0x4e, 0x61, 0x6d, 0x65, 0x0a, 0x5a, 0x6f, 0xeb, 0x0a]))), TypeError);
   // A line break inside a quoted CSV cell does not shift the row numbers.

@@ -1843,9 +1843,11 @@ import * as XLSX from "xlsx";
 // readCell, dateFormatKind and serialToISO come from our post on Excel dates.
 async function readRows(file, { maxCells = 2_000_000 } = {}) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  // .xlsx starts with "PK" (a zip file), .xls with D0 CF. Anything else is read as text.
-  const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-  const isOldExcel = bytes[0] === 0xd0 && bytes[1] === 0xcf;
+  // .xlsx is a zip file (50 4B 03 04), .xls starts with D0 CF 11 E0.
+  // Anything else is read as text, including a CSV whose first header is "PK".
+  const startsWith = (...sig) => sig.every((byte, i) => bytes[i] === byte);
+  const isZip = startsWith(0x50, 0x4b, 0x03, 0x04);
+  const isOldExcel = startsWith(0xd0, 0xcf, 0x11, 0xe0);
   // SheetJS reads text bytes without a BOM as Latin-1, so decode UTF-8 first.
   // fatal: true throws on bytes that are not UTF-8 instead of inserting U+FFFD.
   const workbook = isZip || isOldExcel
