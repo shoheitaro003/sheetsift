@@ -1,0 +1,80 @@
+title: Show CSV and Excel import errors by cell address in JavaScript
+description: Tell users "Signup date is not a real date: C3, C8" instead of "Invalid file". Tested plain JavaScript that checks every cell and groups the errors.
+date: 2026-12-01
+---
+<p>A customer uploads 2,000 rows and your importer answers <code>Invalid file</code>, or <code>Row 1418: validation failed</code>. They cannot tell which cell is wrong, so they email support or give up. What they need is a short list they can work through in their spreadsheet:</p>
+{{code:ERR_LINES}}
+<p>By the end of this post you will have the three pieces that produce that list: field checks that say what is wrong, <code>validateRows</code> to check every cell and name it the way a spreadsheet does (column letter, row number), and <code>summarizeErrors</code> to turn hundreds of errors into a few lines. It is plain JavaScript with no dependencies. It works on the rows any CSV or Excel parser gives you: an array of arrays, one per line of the file. The result is a text list; each error also carries its cell address, so you can use the same objects to highlight cells in a grid.</p>
+<p>Every function and every output quoted here is run by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> in Node 22 (the tests named <code>err:</code>).</p>
+
+<h2>Step 1: checks that return a message</h2>
+<p>A check gets the text of one cell, already trimmed, and returns either <code>{ value }</code>, the value to import, or <code>{ error }</code>, a phrase that completes the sentence "Signup date ...". Returning the message instead of <code>true</code> or <code>false</code> is what lets the final list explain itself.</p>
+{{code:ERR_CHECKS}}
+<p>Each check is strict and its message says what it expected:</p>
+<ul>
+<li><code>isDate</code> accepts only <code>2026-03-31</code>. <code>31/03/2026</code> gets "is not a date in the form YYYY-MM-DD", and <code>2026-02-31</code> gets "is not a real date". The second check is needed because JavaScript dates do not fail on 31 February: they give 3 March, so the code compares year, month and day after the conversion. It uses <code>setUTCFullYear</code> because <code>Date.UTC</code> reads the years 0 to 99 as 1900 to 1999.</li>
+<li><code>isWholeNumber</code> rejects <code>1.5</code>, <code>1,000</code>, <code>1e3</code> and <code>+3</code>, and gives values outside its range their own message. Numbers beyond <code>Number.MAX_SAFE_INTEGER</code> get "is too large", because JavaScript would round them.</li>
+<li><code>isEmail</code> only checks the shape (it accepts <code>a@b..c</code>). It imports the address as written and returns a lowercase <code>key</code>: unique fields compare the key when there is one, so <code>Ana@Example.com</code> is a duplicate of <code>ana@example.com</code>.</li>
+</ul>
+<p>Each field says whether it is <code>required</code> and whether its values must be <code>unique</code>. If your users write dates as <code>31/03/2026</code> or amounts as <code>1.234,50</code>, convert those inside the check; our posts on <a href="../read-excel-dates-javascript-sheetjs/">Excel dates</a> and <a href="../parse-european-number-formats-javascript/">European number formats</a> show how.</p>
+
+<h2>Step 2: check every cell and keep its address</h2>
+<p><code>validateRows</code> takes the rows, the index of the header row in <code>rows</code>, and <code>columns</code>: for each field, the index of its column in each row. That comes from your column mapping step; if you do not have one yet, our <a href="../map-spreadsheet-columns-to-fields-javascript/">column mapping post</a> matches the header names to your fields and gives each field its column. It checks every mapped cell instead of stopping at the first error, because a user who fixes one cell per upload needs dozens of uploads.</p>
+{{code:ERR_VALIDATE}}
+<p>The address is easy to get wrong, because index 2 in <code>rows</code> is not row 2 of the sheet:</p>
+<ul>
+<li>Arrays count from 0 and sheets from 1, so <code>rows[2]</code> is row 3.</li>
+<li>Rows above the header (a title, a blank line) still count, so the code uses the index in <code>rows</code>, not the position among data rows. Blank rows are skipped without changing the numbers after them. A row is blank when all of its mapped columns are empty.</li>
+<li>Column letters come from <code>columns</code>, so a file with its columns in another order still gets the right letters. Columns you do not map are never checked.</li>
+<li>If your parser returns an Excel sheet's used range and it does not start at A1, pass its top-left cell as <code>origin</code>. For a table that starts at B3, that is <code>{ row: 2, col: 1 }</code>, and Ken Mori's email below is reported as C5.</li>
+</ul>
+<p>The result has these parts:</p>
+<div class="table">
+<table>
+<thead><tr><th>Part</th><th>What it holds</th></tr></thead>
+<tbody>
+<tr><td><code>fileErrors</code></td><td>Problems with the whole file. A missing required column stops all row checks, because with the wrong column mapped every row would fail and bury the real problem. A file with no data rows is a file error too.</td></tr>
+<tr><td><code>errors</code></td><td>One object per bad cell, up to <code>maxErrors</code> (1,000 by default).</td></tr>
+<tr><td><code>moreErrors</code></td><td>How many errors were found after that limit: counted, not kept.</td></tr>
+<tr><td><code>valid</code></td><td>The good rows, each with its sheet row number and the converted values.</td></tr>
+<tr><td><code>badRows</code></td><td>The sheet row numbers of rows with at least one error.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each error looks like this. <code>row</code> is the sheet's row number, counted from 1; <code>column</code> is counted from 0 (A is 0, B is 1), and <code>columnLetter</code> turns it into a letter.</p>
+<pre><code>{ cell: "B5", column: 1, row: 5, label: "Email", value: "Ana@Example.com",
+  message: "is a duplicate", note: "first seen in B4" }</code></pre>
+<p>The message is the same for every error of one kind, and anything specific to one cell goes in <code>note</code>. That is what lets step 3 put 400 duplicates on one line.</p>
+<p>For a duplicate, the first occurrence counts even when its own row has another error: B5 is reported as a duplicate of B4 although row 4 is not valid, so neither row is imported. That is what the user will see anyway once row 4 is fixed. If you prefer, check uniqueness in a second pass over <code>valid</code> instead.</p>
+
+<h2>Step 3: group the errors into lines a person can read</h2>
+<p>A list of ten errors is fine; 400 is not. When a column has the same problem in many cells, the cause is usually one thing, such as a date format, so <code>summarizeErrors</code> writes one line per column and message. Consecutive sheet rows become a range such as <code>C14:C16</code>; a blank row between them splits the range. At most four ranges are listed, followed by "and 12 more", which counts cells. The first bad value is shown in quotes so the user sees what the check saw.</p>
+{{code:ERR_SUMMARY}}
+<p>Values are quoted with <code>JSON.stringify</code>, so a line break inside a cell shows as <code>\n</code> instead of breaking the line. Values longer than 40 characters are cut. The cut counts graphemes, found with <code>Intl.Segmenter</code>, so an emoji is never split in half. Empty cells have no example.</p>
+
+<h2>Putting it together</h2>
+<p>Here is the example file as your parser might return it, with the calls that produce the list at the top of this post. Row 6 is blank and row 7 leaves its two optional fields empty, so both pass.</p>
+{{code:ERR_USE}}
+<p>The rows here are text, as a CSV parser returns them. Whole numbers from an Excel parser work too, because each cell is turned into text before it is checked. Other values may not: <code>0.1 + 0.2</code> becomes <code>0.30000000000000004</code> and fails <code>isWholeNumber</code>, and a <code>Date</code> object becomes text like <code>Mon Jan 05 2026 ...</code> and fails <code>isDate</code>.</p>
+<p>Show <code>lines</code> next to the upload, and import <code>result.valid</code> only if your app accepts part of a file. If <code>fileErrors</code> is not empty, send the user back to the column mapping step instead.</p>
+<p>If you show the file in a grid, look up each cell's messages by address and mark the cell (a class for the colour, the messages as its tooltip):</p>
+{{code:ERR_CELLS}}
+
+<h2>Limits</h2>
+<ul>
+<li><strong>One example per line.</strong> A line shows the first cell's value and note. When B4 repeats B2 and B5 repeats B3, the line says <code>B4:B5 (2 cells; B4 is "a@x.io", first seen in B2)</code>; B5's own note is in its error object.</li>
+<li><strong>A cell reported twice counts once</strong>, if both reports have the same message, for example when your own check adds an error <code>validateRows</code> already found. With different messages, the cell appears on two lines.</li>
+<li><strong>After <code>maxErrors</code></strong>, later problems have no line at all, and the counts on each line cover only the stored errors. The example adds a last line that says so.</li>
+<li><strong>Excel dates</strong> arrive from SheetJS, with its default options, as serial numbers such as <code>46027</code>, which <code>isDate</code> rejects. Convert them before validating, as our <a href="../read-excel-dates-javascript-sheetjs/">Excel dates post</a> shows.</li>
+<li><strong>Merged cells</strong> keep their value in the top-left cell only, so a name merged over three rows gives "Name is empty" on two of them. Fill them first, as our <a href="../fill-merged-cells-excel-import-sheetjs/">merged cells post</a> shows.</li>
+<li><strong>Invisible characters.</strong> <code>trim()</code> removes spaces and no-break spaces at the ends of a cell but not a zero-width space, so an address that starts with one passes <code>isEmail</code> and does not match its duplicate. Our <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters post</a> shows how to remove them.</li>
+<li><strong>Not covered:</strong> checks across rows other than duplicates (such as an end date before a start date: add them with the same error shape and they join the list), checks against your database, translated messages, files with several sheets, and handing the user back their file with a comment on each bad cell.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. The demo on our homepage finds the header row, reads each column's type, and highlights the cells that need a fix, with the reason when you point at a cell, and lets you correct them in place. It runs in your browser: drop in a file and nothing is uploaded.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+
+<p class="disclosure">We build SheetSift. The error list in this post is not in SheetSift yet; you are free to use the functions in your own code.</p>

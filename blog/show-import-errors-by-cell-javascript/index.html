@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Show CSV and Excel import errors by cell address in JavaScript | SheetSift</title>
+<meta name="description" content="Tell users &quot;Signup date is not a real date: C3, C8&quot; instead of &quot;Invalid file&quot;. Tested plain JavaScript that checks every cell and groups the errors.">
+<link rel="canonical" href="https://shoheitaro003.github.io/sheetsift/blog/show-import-errors-by-cell-javascript/">
+<meta property="og:title" content="Show CSV and Excel import errors by cell address in JavaScript | SheetSift">
+<meta property="og:description" content="Tell users &quot;Signup date is not a real date: C3, C8&quot; instead of &quot;Invalid file&quot;. Tested plain JavaScript that checks every cell and groups the errors.">
+<meta property="og:url" content="https://shoheitaro003.github.io/sheetsift/blog/show-import-errors-by-cell-javascript/">
+<meta property="og:site_name" content="SheetSift">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="../../blog.css">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-12-01">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "Show CSV and Excel import errors by cell address in JavaScript", "description": "Tell users \"Signup date is not a real date: C3, C8\" instead of \"Invalid file\". Tested plain JavaScript that checks every cell and groups the errors.", "datePublished": "2026-12-01", "dateModified": "2026-12-01", "mainEntityOfPage": "https://shoheitaro003.github.io/sheetsift/blog/show-import-errors-by-cell-javascript/", "publisher": {"@type": "Organization", "name": "SheetSift"}}</script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="logo" href="../../"><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 9h24M9 9v16" stroke="currentColor" stroke-width="2"/><rect x="11" y="12" width="12" height="4" fill="var(--mark)"/></svg> SheetSift</a>
+  <nav class="nav"><a href="../../blog/">Blog</a><a class="btn" href="../../#try">Try the demo</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Show CSV and Excel import errors by cell address in JavaScript</h1>
+<p class="meta"><time datetime="2026-12-01">2026-12-01</time></p>
+<p>A customer uploads 2,000 rows and your importer answers <code>Invalid file</code>, or <code>Row 1418: validation failed</code>. They cannot tell which cell is wrong, so they email support or give up. What they need is a short list they can work through in their spreadsheet:</p>
+<pre><code>Email is not an email address: B3 (&quot;ken@example&quot;)
+Signup date is not a real date: C3, C8 (2 cells; C3 is &quot;2026-02-31&quot;)
+Name is empty: A4
+Seats must be between 1 and 10000: D4, D8 (2 cells; D4 is &quot;0&quot;)
+Email is a duplicate: B5 (&quot;Ana@Example.com&quot;, first seen in B4)
+Signup date is not a date in the form YYYY-MM-DD: C5 (&quot;31/03/2026&quot;)
+Seats is not a whole number: D5 (&quot;1.5&quot;)</code></pre>
+<p>By the end of this post you will have the three pieces that produce that list: field checks that say what is wrong, <code>validateRows</code> to check every cell and name it the way a spreadsheet does (column letter, row number), and <code>summarizeErrors</code> to turn hundreds of errors into a few lines. It is plain JavaScript with no dependencies. It works on the rows any CSV or Excel parser gives you: an array of arrays, one per line of the file. The result is a text list; each error also carries its cell address, so you can use the same objects to highlight cells in a grid.</p>
+<p>Every function and every output quoted here is run by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> in Node 22 (the tests named <code>err:</code>).</p>
+
+<h2>Step 1: checks that return a message</h2>
+<p>A check gets the text of one cell, already trimmed, and returns either <code>{ value }</code>, the value to import, or <code>{ error }</code>, a phrase that completes the sentence "Signup date ...". Returning the message instead of <code>true</code> or <code>false</code> is what lets the final list explain itself.</p>
+<pre><code>// Each check gets the trimmed text of one cell and returns { value } or
+// { error }. The error completes a sentence that starts with the field&#x27;s label.
+// An optional key is what unique fields compare: here, the address ignoring case.
+const isEmail = (text) =&gt;
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
+    ? { value: text, key: text.toLowerCase() }
+    : { error: &quot;is not an email address&quot; };
+
+const isDate = (text) =&gt; {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return { error: &quot;is not a date in the form YYYY-MM-DD&quot; };
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // setUTCFullYear, unlike Date.UTC, keeps years 0-99 as written.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  // It turns 2026-02-31 into March 3, so compare the parts back.
+  const same = date.getUTCFullYear() === year
+    &amp;&amp; date.getUTCMonth() === month - 1
+    &amp;&amp; date.getUTCDate() === day;
+  return same ? { value: text } : { error: &quot;is not a real date&quot; };
+};
+
+const isWholeNumber = (min, max) =&gt; (text) =&gt; {
+  if (!/^-?\d+$/.test(text)) return { error: &quot;is not a whole number&quot; };
+  const n = Number(text);
+  if (!Number.isSafeInteger(n)) return { error: &quot;is too large&quot; };
+  if (n &lt; min || n &gt; max) return { error: `must be between ${min} and ${max}` };
+  return { value: n };
+};
+
+const FIELDS = [
+  { key: &quot;name&quot;, label: &quot;Name&quot;, required: true, check: (text) =&gt; ({ value: text }) },
+  { key: &quot;email&quot;, label: &quot;Email&quot;, required: true, unique: true, check: isEmail },
+  { key: &quot;signupDate&quot;, label: &quot;Signup date&quot;, check: isDate },
+  { key: &quot;seats&quot;, label: &quot;Seats&quot;, check: isWholeNumber(1, 10000) },
+];</code></pre>
+<p>Each check is strict and its message says what it expected:</p>
+<ul>
+<li><code>isDate</code> accepts only <code>2026-03-31</code>. <code>31/03/2026</code> gets "is not a date in the form YYYY-MM-DD", and <code>2026-02-31</code> gets "is not a real date". The second check is needed because JavaScript dates do not fail on 31 February: they give 3 March, so the code compares year, month and day after the conversion. It uses <code>setUTCFullYear</code> because <code>Date.UTC</code> reads the years 0 to 99 as 1900 to 1999.</li>
+<li><code>isWholeNumber</code> rejects <code>1.5</code>, <code>1,000</code>, <code>1e3</code> and <code>+3</code>, and gives values outside its range their own message. Numbers beyond <code>Number.MAX_SAFE_INTEGER</code> get "is too large", because JavaScript would round them.</li>
+<li><code>isEmail</code> only checks the shape (it accepts <code>a@b..c</code>). It imports the address as written and returns a lowercase <code>key</code>: unique fields compare the key when there is one, so <code>Ana@Example.com</code> is a duplicate of <code>ana@example.com</code>.</li>
+</ul>
+<p>Each field says whether it is <code>required</code> and whether its values must be <code>unique</code>. If your users write dates as <code>31/03/2026</code> or amounts as <code>1.234,50</code>, convert those inside the check; our posts on <a href="../read-excel-dates-javascript-sheetjs/">Excel dates</a> and <a href="../parse-european-number-formats-javascript/">European number formats</a> show how.</p>
+
+<h2>Step 2: check every cell and keep its address</h2>
+<p><code>validateRows</code> takes the rows, the index of the header row in <code>rows</code>, and <code>columns</code>: for each field, the index of its column in each row. That comes from your column mapping step; if you do not have one yet, our <a href="../map-spreadsheet-columns-to-fields-javascript/">column mapping post</a> matches the header names to your fields and gives each field its column. It checks every mapped cell instead of stopping at the first error, because a user who fixes one cell per upload needs dozens of uploads.</p>
+<pre><code>// 0 -&gt; &quot;A&quot;, 25 -&gt; &quot;Z&quot;, 26 -&gt; &quot;AA&quot;
+const columnLetter = (i) =&gt;
+  (i &gt;= 26 ? columnLetter(Math.floor(i / 26) - 1) : &quot;&quot;)
+  + String.fromCharCode(65 + (i % 26));
+
+// rows: arrays of cell values from your parser (strings, numbers or empty).
+// headerIndex: which entry of rows is the header.
+// columns: { fieldKey: index in each row }, from your column mapping step.
+// origin: the sheet cell of rows[0][0], 0-based; A1 is { row: 0, col: 0 }.
+function validateRows(rows, headerIndex, columns, fields, options = {}) {
+  const { origin = { row: 0, col: 0 }, maxErrors = 1000 } = options;
+  const result = {
+    fileErrors: [], errors: [], moreErrors: 0, valid: [], badRows: [] };
+  for (const field of fields) {
+    if (field.required &amp;&amp; columns[field.key] === undefined) {
+      result.fileErrors.push(`No column for the required field &quot;${field.label}&quot;.`);
+    }
+  }
+  if (result.fileErrors.length) return result;
+
+  const mapped = fields.filter((f) =&gt; columns[f.key] !== undefined);
+  // For each unique field: converted value -&gt; the cell where it was first seen.
+  const seen = new Map(
+    mapped.filter((f) =&gt; f.unique).map((f) =&gt; [f.key, new Map()]));
+  for (let i = headerIndex + 1; i &lt; rows.length; i++) {
+    const row = rows[i] ?? [];
+    const texts = mapped.map((f) =&gt; String(row[columns[f.key]] ?? &quot;&quot;).trim());
+    // A row is blank when its mapped cells are empty; other columns are ignored.
+    if (texts.every((t) =&gt; t === &quot;&quot;)) continue;
+
+    const rowNumber = origin.row + i + 1; // the number a spreadsheet app shows
+    const data = {};
+    let rowHasError = false;
+    mapped.forEach((field, f) =&gt; {
+      const column = origin.col + columns[field.key];
+      const cell = columnLetter(column) + rowNumber;
+      const text = texts[f];
+      const report = (message, note) =&gt; {
+        rowHasError = true;
+        // Past maxErrors, errors are only counted, so the list stays small.
+        if (result.errors.length &lt; maxErrors) {
+          result.errors.push({ cell, column, row: rowNumber, label: field.label,
+            value: text, message, note });
+        } else {
+          result.moreErrors++;
+        }
+      };
+      if (text === &quot;&quot;) {
+        if (field.required) report(&quot;is empty&quot;);
+        else data[field.key] = null;
+        return;
+      }
+      const checked = field.check(text);
+      if (&quot;error&quot; in checked) {
+        report(checked.error);
+        return;
+      }
+      const earlier = seen.get(field.key);
+      if (earlier) {
+        // The first occurrence counts even if its own row has another error.
+        const key = String(checked.key ?? checked.value);
+        if (earlier.has(key)) {
+          report(&quot;is a duplicate&quot;, `first seen in ${earlier.get(key)}`);
+          return;
+        }
+        earlier.set(key, cell);
+      }
+      data[field.key] = checked.value;
+    });
+    if (rowHasError) result.badRows.push(rowNumber);
+    else result.valid.push({ row: rowNumber, data });
+  }
+  if (!result.valid.length &amp;&amp; !result.badRows.length) {
+    result.fileErrors.push(&quot;The file has no data rows.&quot;);
+  }
+  return result;
+}</code></pre>
+<p>The address is easy to get wrong, because index 2 in <code>rows</code> is not row 2 of the sheet:</p>
+<ul>
+<li>Arrays count from 0 and sheets from 1, so <code>rows[2]</code> is row 3.</li>
+<li>Rows above the header (a title, a blank line) still count, so the code uses the index in <code>rows</code>, not the position among data rows. Blank rows are skipped without changing the numbers after them. A row is blank when all of its mapped columns are empty.</li>
+<li>Column letters come from <code>columns</code>, so a file with its columns in another order still gets the right letters. Columns you do not map are never checked.</li>
+<li>If your parser returns an Excel sheet's used range and it does not start at A1, pass its top-left cell as <code>origin</code>. For a table that starts at B3, that is <code>{ row: 2, col: 1 }</code>, and Ken Mori's email below is reported as C5.</li>
+</ul>
+<p>The result has these parts:</p>
+<div class="table">
+<table>
+<thead><tr><th>Part</th><th>What it holds</th></tr></thead>
+<tbody>
+<tr><td><code>fileErrors</code></td><td>Problems with the whole file. A missing required column stops all row checks, because with the wrong column mapped every row would fail and bury the real problem. A file with no data rows is a file error too.</td></tr>
+<tr><td><code>errors</code></td><td>One object per bad cell, up to <code>maxErrors</code> (1,000 by default).</td></tr>
+<tr><td><code>moreErrors</code></td><td>How many errors were found after that limit: counted, not kept.</td></tr>
+<tr><td><code>valid</code></td><td>The good rows, each with its sheet row number and the converted values.</td></tr>
+<tr><td><code>badRows</code></td><td>The sheet row numbers of rows with at least one error.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each error looks like this. <code>row</code> is the sheet's row number, counted from 1; <code>column</code> is counted from 0 (A is 0, B is 1), and <code>columnLetter</code> turns it into a letter.</p>
+<pre><code>{ cell: "B5", column: 1, row: 5, label: "Email", value: "Ana@Example.com",
+  message: "is a duplicate", note: "first seen in B4" }</code></pre>
+<p>The message is the same for every error of one kind, and anything specific to one cell goes in <code>note</code>. That is what lets step 3 put 400 duplicates on one line.</p>
+<p>For a duplicate, the first occurrence counts even when its own row has another error: B5 is reported as a duplicate of B4 although row 4 is not valid, so neither row is imported. That is what the user will see anyway once row 4 is fixed. If you prefer, check uniqueness in a second pass over <code>valid</code> instead.</p>
+
+<h2>Step 3: group the errors into lines a person can read</h2>
+<p>A list of ten errors is fine; 400 is not. When a column has the same problem in many cells, the cause is usually one thing, such as a date format, so <code>summarizeErrors</code> writes one line per column and message. Consecutive sheet rows become a range such as <code>C14:C16</code>; a blank row between them splits the range. At most four ranges are listed, followed by "and 12 more", which counts cells. The first bad value is shown in quotes so the user sees what the check saw.</p>
+<pre><code>// Rows [14, 15, 16, 20] -&gt; [{ from: 14, to: 16 }, { from: 20, to: 20 }]
+function rowRanges(rowNumbers) {
+  const ranges = [];
+  for (const n of rowNumbers) {
+    const last = ranges[ranges.length - 1];
+    if (last &amp;&amp; n &lt;= last.to) continue; // the same row twice
+    if (last &amp;&amp; n === last.to + 1) last.to = n;
+    else ranges.push({ from: n, to: n });
+  }
+  return ranges;
+}
+
+// A cell value in quotes, with quotes and line breaks escaped, cut at max
+// characters. Counting graphemes (what a reader sees as one character)
+// means an emoji is never cut in half.
+const graphemes = new Intl.Segmenter(undefined, { granularity: &quot;grapheme&quot; });
+function quoteValue(text, max = 40) {
+  const chars = Array.from(graphemes.segment(text), (part) =&gt; part.segment);
+  const short = chars.length &gt; max ? chars.slice(0, max - 1).join(&quot;&quot;) + &quot;…&quot; : text;
+  return JSON.stringify(short);
+}
+
+// One line per column and message, in file order:
+// &#x27;Signup date is not a real date: C3, C8 (2 cells; C3 is &quot;2026-02-31&quot;)&#x27;
+function summarizeErrors(errors, { maxRanges = 4 } = {}) {
+  const groups = new Map();
+  // Errors you add yourself may come in any order, so sort a copy first.
+  const sorted = [...errors].sort((a, b) =&gt; a.row - b.row || a.column - b.column);
+  for (const e of sorted) {
+    const key = `${e.column} ${e.message}`;
+    // A group keeps its first error&#x27;s fields: that cell is the example.
+    if (!groups.has(key)) groups.set(key, { ...e, rows: [] });
+    const rows = groups.get(key).rows;
+    // A cell reported twice with the same message counts once.
+    if (rows[rows.length - 1] !== e.row) rows.push(e.row);
+  }
+  return [...groups.values()]
+    .sort((a, b) =&gt; a.row - b.row || a.column - b.column)
+    .map((g) =&gt; {
+      const letter = columnLetter(g.column);
+      const ranges = rowRanges(g.rows);
+      const shown = ranges.slice(0, maxRanges);
+      const address = ({ from, to }) =&gt;
+        from === to ? `${letter}${from}` : `${letter}${from}:${letter}${to}`;
+      let where = shown.map(address).join(&quot;, &quot;);
+      const listed = shown.reduce((sum, { from, to }) =&gt; sum + to - from + 1, 0);
+      if (g.rows.length &gt; listed) where += ` and ${g.rows.length - listed} more`;
+      const details = [];
+      if (g.rows.length &gt; 1) details.push(`${g.rows.length} cells`);
+      if (g.value !== &quot;&quot;) {
+        const example = g.rows.length &gt; 1
+          ? `${g.cell} is ${quoteValue(g.value)}`
+          : quoteValue(g.value);
+        details.push(g.note ? `${example}, ${g.note}` : example);
+      }
+      const extra = details.length ? ` (${details.join(&quot;; &quot;)})` : &quot;&quot;;
+      return `${g.label} ${g.message}: ${where}${extra}`;
+    });
+}</code></pre>
+<p>Values are quoted with <code>JSON.stringify</code>, so a line break inside a cell shows as <code>\n</code> instead of breaking the line. Values longer than 40 characters are cut. The cut counts graphemes, found with <code>Intl.Segmenter</code>, so an emoji is never split in half. Empty cells have no example.</p>
+
+<h2>Putting it together</h2>
+<p>Here is the example file as your parser might return it, with the calls that produce the list at the top of this post. Row 6 is blank and row 7 leaves its two optional fields empty, so both pass.</p>
+<pre><code>// The rows your CSV or Excel parser returned, one array per line of the file.
+const rows = [
+  [&quot;Name&quot;, &quot;Email&quot;, &quot;Signup date&quot;, &quot;Seats&quot;],
+  [&quot;Yui Tanaka&quot;, &quot;yui@example.jp&quot;, &quot;2026-01-05&quot;, &quot;3&quot;],
+  [&quot;Ken Mori&quot;, &quot;ken@example&quot;, &quot;2026-02-31&quot;, &quot;2&quot;],
+  [&quot;&quot;, &quot;ana@example.com&quot;, &quot;2026-03-01&quot;, &quot;0&quot;],
+  [&quot;Ana Silva&quot;, &quot;Ana@Example.com&quot;, &quot;31/03/2026&quot;, &quot;1.5&quot;],
+  [],
+  [&quot;Lee Chen&quot;, &quot;lee@example.com&quot;, &quot;&quot;, &quot;&quot;],
+  [&quot;Bo Berg&quot;, &quot;bo@example.com&quot;, &quot;2026-13-01&quot;, &quot;12000&quot;],
+];
+// From your column mapping step: the field &quot;email&quot; is in index 1 of each row.
+const columns = { name: 0, email: 1, signupDate: 2, seats: 3 };
+
+const result = validateRows(rows, 0, columns, FIELDS);
+const lines = [...result.fileErrors, ...summarizeErrors(result.errors)];
+if (result.moreErrors) {
+  const n = result.moreErrors;
+  lines.push(`${n} more ${n === 1 ? &quot;problem was&quot; : &quot;problems were&quot;} found but not listed.`);
+}
+// result.valid: [{ row: 2, data: {...} }, { row: 7, data: {...} }]
+// Show `lines` as plain text (for example with textContent): they contain
+// text from the user&#x27;s file.</code></pre>
+<p>The rows here are text, as a CSV parser returns them. Whole numbers from an Excel parser work too, because each cell is turned into text before it is checked. Other values may not: <code>0.1 + 0.2</code> becomes <code>0.30000000000000004</code> and fails <code>isWholeNumber</code>, and a <code>Date</code> object becomes text like <code>Mon Jan 05 2026 ...</code> and fails <code>isDate</code>.</p>
+<p>Show <code>lines</code> next to the upload, and import <code>result.valid</code> only if your app accepts part of a file. If <code>fileErrors</code> is not empty, send the user back to the column mapping step instead.</p>
+<p>If you show the file in a grid, look up each cell's messages by address and mark the cell (a class for the colour, the messages as its tooltip):</p>
+<pre><code>// For a grid: the messages for each cell, by address.
+const messagesByCell = new Map();
+for (const e of result.errors) {
+  const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : &quot;&quot;}`;
+  messagesByCell.set(e.cell, [...(messagesByCell.get(e.cell) ?? []), text]);
+}
+messagesByCell.get(&quot;B5&quot;); // [&#x27;Email is a duplicate (first seen in B4)&#x27;]
+messagesByCell.has(&quot;A2&quot;); // false</code></pre>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>One example per line.</strong> A line shows the first cell's value and note. When B4 repeats B2 and B5 repeats B3, the line says <code>B4:B5 (2 cells; B4 is "a@x.io", first seen in B2)</code>; B5's own note is in its error object.</li>
+<li><strong>A cell reported twice counts once</strong>, if both reports have the same message, for example when your own check adds an error <code>validateRows</code> already found. With different messages, the cell appears on two lines.</li>
+<li><strong>After <code>maxErrors</code></strong>, later problems have no line at all, and the counts on each line cover only the stored errors. The example adds a last line that says so.</li>
+<li><strong>Excel dates</strong> arrive from SheetJS, with its default options, as serial numbers such as <code>46027</code>, which <code>isDate</code> rejects. Convert them before validating, as our <a href="../read-excel-dates-javascript-sheetjs/">Excel dates post</a> shows.</li>
+<li><strong>Merged cells</strong> keep their value in the top-left cell only, so a name merged over three rows gives "Name is empty" on two of them. Fill them first, as our <a href="../fill-merged-cells-excel-import-sheetjs/">merged cells post</a> shows.</li>
+<li><strong>Invisible characters.</strong> <code>trim()</code> removes spaces and no-break spaces at the ends of a cell but not a zero-width space, so an address that starts with one passes <code>isEmail</code> and does not match its duplicate. Our <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters post</a> shows how to remove them.</li>
+<li><strong>Not covered:</strong> checks across rows other than duplicates (such as an end date before a start date: add them with the same error shape and they join the list), checks against your database, translated messages, files with several sheets, and handing the user back their file with a comment on each bad cell.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. The demo on our homepage finds the header row, reads each column's type, and highlights the cells that need a fix, with the reason when you point at a cell, and lets you correct them in place. It runs in your browser: drop in a file and nothing is uploaded.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+
+<p class="disclosure">We build SheetSift. The error list in this post is not in SheetSift yet; you are free to use the functions in your own code.</p>
+
+</article>
+</div></main>
+<footer><div class="wrap"><span>SheetSift · a drop-in importer for messy Excel and CSV files</span><a href="../../#waitlist">Join the waitlist</a></div>
+<div class="wrap"><small>Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>, which does not track you across sites.</small></div></footer>
+<script>
+// Page view counter (GoatCounter). Only on the public site, so local runs and tests are never counted.
+if (location.hostname === "shoheitaro003.github.io") {
+  var gc = document.createElement("script");
+  gc.async = true; gc.src = "https://gc.zgo.at/count.js";
+  gc.setAttribute("data-goatcounter", "https://sheetsift.goatcounter.com/count");
+  document.body.appendChild(gc);
+}
+</script>
+</body>
+</html>
