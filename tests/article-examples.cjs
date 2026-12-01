@@ -3072,3 +3072,388 @@ ok("th: snippets have no invisible characters", () => {
   for (const s of ["// Sales.xlsx: \"Q1\" is merged over C1:D1, \"Q2\" over E1:F1,\n// \"Region\" over A1:A2 and \"Rep\" over B1:B2.\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\nconst records = XLSX.utils.sheet_to_json(sheet, { defval: \"\" });\nObject.keys(records[0]).join(\", \"); // 'Region, Rep, Q1, __EMPTY, Q2, __EMPTY_1'\nrecords[0].Q1;                      // 'Revenue'  (header row 2, read as data)\nrecords.length;                     // 4  (three sales rows plus that one)\n", "// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\nimport * as XLSX from \"xlsx\";\n\n// Reads a sheet whose header has two rows: group labels such as \"Q1\" in the\n// first row, over the columns they group, and names such as \"Revenue\" under\n// them. Returns { columns, records }, or throws an Error whose `problems`\n// list has one line per header cell to fix, starting with its Excel address.\nexport function readTwoRowTable(sheet) {\n  const fail = (problems) =>\n    Object.assign(new Error(problems.join(\"\\n\")), { problems });\n  if (!sheet?.[\"!ref\"]) throw fail([\"the sheet is empty\"]);\n  const { s, e } = XLSX.utils.decode_range(sheet[\"!ref\"]);\n  const text = (r, c) => {\n    const cell = sheet[XLSX.utils.encode_cell({ r, c })];\n    return String(cell?.w ?? cell?.v ?? \"\").replace(/\\s+/g, \" \").trim();\n  };\n  const top = [], below = [], problems = [];\n  for (let c = s.c; c <= e.c; c++) {\n    top[c] = text(s.r, c);\n    below[c] = text(s.r + 1, c);\n  }\n\n  // A merged cell stores its value in its first cell only: copy it across.\n  for (const m of sheet[\"!merges\"] ?? []) {\n    const outside = m.e.r < s.r || m.s.r > s.r + 1 || m.e.c < s.c || m.s.c > e.c;\n    if (outside) continue; // above the header, in the data, or beside the table\n    const where = XLSX.utils.encode_range(m);\n    if (m.s.r < s.r) problems.push(`${where}: starts above the header`);\n    else if (m.s.r > s.r) problems.push(`${where}: merged in the second header row`);\n    else if (m.e.r > s.r + 1) problems.push(`${where}: reaches below the header`);\n    else if (m.s.c < s.c || m.e.c > e.c) problems.push(`${where}: crosses the table's edge`);\n    else if (m.e.r === s.r && m.s.c <= s.c && m.e.c >= e.c) {\n      problems.push(`${where}: spans the whole table; is it a title?`);\n    } else {\n      for (let c = m.s.c; c <= m.e.c; c++) {\n        top[c] = top[m.s.c];\n        if (m.e.r === s.r + 1) below[c] = \"\"; // merged down, like \"Region\"\n      }\n    }\n  }\n\n  // At least one group label must cover two columns that have names under\n  // them. Without one, row 2 is probably data under a one-row header.\n  let hasGroup = false;\n  for (let c = s.c + 1; c <= e.c; c++) {\n    if (top[c] && top[c] === top[c - 1] && below[c] && below[c - 1]) hasGroup = true;\n  }\n  if (!hasGroup) {\n    problems.push(`row ${s.r + 1}: no group label covers two columns; ` +\n      \"is this a one-row header?\");\n  }\n\n  const columns = [];\n  for (let c = s.c; c <= e.c; c++) {\n    const at = XLSX.utils.encode_cell({ r: s.r + 1, c });\n    const name = [top[c], below[c]].filter(Boolean).join(\" \");\n    let hasData = false;\n    for (let r = s.r + 2; r <= e.r && !hasData; r++) hasData = text(r, c) !== \"\";\n    const lower = name.toLowerCase();\n    if (!name && hasData) {\n      problems.push(`${at}: the column has data but no name`);\n    } else if (name && !top[c]) {\n      problems.push(`${at}: \"${name}\" has no group label above it`);\n    } else if (name && columns.some((n) => n?.toLowerCase() === lower)) {\n      problems.push(`${at}: \"${name}\" is used twice`);\n    }\n    columns.push(name || null); // null: an empty column, left out of the records\n  }\n  if (problems.length) throw fail(problems);\n\n  const records = XLSX.utils.sheet_to_json(sheet, {\n    header: columns, range: s.r + 2, defval: \"\" });\n  return { columns: columns.filter(Boolean), records };\n}\n", "import * as XLSX from \"xlsx\";\nimport { readTwoRowTable } from \"./read-two-row-table.js\";\n\nconst workbook = XLSX.read(await file.arrayBuffer());\nconst sheet = workbook.Sheets[workbook.SheetNames[0]];\ntry {\n  const { columns, records } = readTwoRowTable(sheet);\n  // columns: Region, Rep, Q1 Revenue, Q1 Cost, Q2 Revenue, Q2 Cost\n  // records[1]: { Region: 'North', Rep: 'Bo', 'Q1 Revenue': 90, 'Q1 Cost': 50,\n  //                'Q2 Revenue': 80, 'Q2 Cost': 40 }\n  showPreview(columns, records);\n} catch (error) {\n  showProblems(error.problems ?? [String(error)]); // one line per cell to fix\n}\n", "// The same report with \"Q1\" and \"Q2\" centered over their columns, not merged.\n// Each label sits in C1 or E1 alone, so readTwoRowTable throws:\nrow 1: no group label covers two columns; is this a one-row header?\nD2: \"Cost\" has no group label above it\nF2: \"Cost\" has no group label above it\n"]) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
 });
 }
+
+// --- blog/show-import-errors-by-cell-javascript ---
+{
+// Each check gets the trimmed text of one cell and returns { value } or
+// { error }. The error completes a sentence that starts with the field's label.
+// An optional key is what unique fields compare: here, the address ignoring case.
+const isEmail = (text) =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
+    ? { value: text, key: text.toLowerCase() }
+    : { error: "is not an email address" };
+
+const isDate = (text) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return { error: "is not a date in the form YYYY-MM-DD" };
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // setUTCFullYear, unlike Date.UTC, keeps years 0-99 as written.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  // It turns 2026-02-31 into March 3, so compare the parts back.
+  const same = date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+  return same ? { value: text } : { error: "is not a real date" };
+};
+
+const isWholeNumber = (min, max) => (text) => {
+  if (!/^-?\d+$/.test(text)) return { error: "is not a whole number" };
+  const n = Number(text);
+  if (!Number.isSafeInteger(n)) return { error: "is too large" };
+  if (n < min || n > max) return { error: `must be between ${min} and ${max}` };
+  return { value: n };
+};
+
+const FIELDS = [
+  { key: "name", label: "Name", required: true, check: (text) => ({ value: text }) },
+  { key: "email", label: "Email", required: true, unique: true, check: isEmail },
+  { key: "signupDate", label: "Signup date", check: isDate },
+  { key: "seats", label: "Seats", check: isWholeNumber(1, 10000) },
+];
+
+// 0 -> "A", 25 -> "Z", 26 -> "AA"
+const columnLetter = (i) =>
+  (i >= 26 ? columnLetter(Math.floor(i / 26) - 1) : "")
+  + String.fromCharCode(65 + (i % 26));
+
+// rows: arrays of cell values from your parser (strings, numbers or empty).
+// headerIndex: which entry of rows is the header.
+// columns: { fieldKey: index in each row }, from your column mapping step.
+// origin: the sheet cell of rows[0][0], 0-based; A1 is { row: 0, col: 0 }.
+function validateRows(rows, headerIndex, columns, fields, options = {}) {
+  const { origin = { row: 0, col: 0 }, maxErrors = 1000 } = options;
+  const result = {
+    fileErrors: [], errors: [], moreErrors: 0, valid: [], badRows: [] };
+  for (const field of fields) {
+    if (field.required && columns[field.key] === undefined) {
+      result.fileErrors.push(`No column for the required field "${field.label}".`);
+    }
+  }
+  if (result.fileErrors.length) return result;
+
+  const mapped = fields.filter((f) => columns[f.key] !== undefined);
+  // For each unique field: converted value -> the cell where it was first seen.
+  const seen = new Map(
+    mapped.filter((f) => f.unique).map((f) => [f.key, new Map()]));
+  for (let i = headerIndex + 1; i < rows.length; i++) {
+    const row = rows[i] ?? [];
+    const texts = mapped.map((f) => String(row[columns[f.key]] ?? "").trim());
+    // A row is blank when its mapped cells are empty; other columns are ignored.
+    if (texts.every((t) => t === "")) continue;
+
+    const rowNumber = origin.row + i + 1; // the number a spreadsheet app shows
+    const data = {};
+    let rowHasError = false;
+    mapped.forEach((field, f) => {
+      const column = origin.col + columns[field.key];
+      const cell = columnLetter(column) + rowNumber;
+      const text = texts[f];
+      const report = (message, note) => {
+        rowHasError = true;
+        // Past maxErrors, errors are only counted, so the list stays small.
+        if (result.errors.length < maxErrors) {
+          result.errors.push({ cell, column, row: rowNumber, label: field.label,
+            value: text, message, note });
+        } else {
+          result.moreErrors++;
+        }
+      };
+      if (text === "") {
+        if (field.required) report("is empty");
+        else data[field.key] = null;
+        return;
+      }
+      const checked = field.check(text);
+      if ("error" in checked) {
+        report(checked.error);
+        return;
+      }
+      const earlier = seen.get(field.key);
+      if (earlier) {
+        // The first occurrence counts even if its own row has another error.
+        const key = String(checked.key ?? checked.value);
+        if (earlier.has(key)) {
+          report("is a duplicate", `first seen in ${earlier.get(key)}`);
+          return;
+        }
+        earlier.set(key, cell);
+      }
+      data[field.key] = checked.value;
+    });
+    if (rowHasError) result.badRows.push(rowNumber);
+    else result.valid.push({ row: rowNumber, data });
+  }
+  if (!result.valid.length && !result.badRows.length) {
+    result.fileErrors.push("The file has no data rows.");
+  }
+  return result;
+}
+
+// Rows [14, 15, 16, 20] -> [{ from: 14, to: 16 }, { from: 20, to: 20 }]
+function rowRanges(rowNumbers) {
+  const ranges = [];
+  for (const n of rowNumbers) {
+    const last = ranges[ranges.length - 1];
+    if (last && n <= last.to) continue; // the same row twice
+    if (last && n === last.to + 1) last.to = n;
+    else ranges.push({ from: n, to: n });
+  }
+  return ranges;
+}
+
+// A cell value in quotes, with quotes and line breaks escaped, cut at max
+// characters. Counting graphemes (what a reader sees as one character)
+// means an emoji is never cut in half.
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function quoteValue(text, max = 40) {
+  const chars = Array.from(graphemes.segment(text), (part) => part.segment);
+  const short = chars.length > max ? chars.slice(0, max - 1).join("") + "…" : text;
+  return JSON.stringify(short);
+}
+
+// One line per column and message, in file order:
+// 'Signup date is not a real date: C3, C8 (2 cells; C3 is "2026-02-31")'
+function summarizeErrors(errors, { maxRanges = 4 } = {}) {
+  const groups = new Map();
+  // Errors you add yourself may come in any order, so sort a copy first.
+  const sorted = [...errors].sort((a, b) => a.row - b.row || a.column - b.column);
+  for (const e of sorted) {
+    const key = `${e.column} ${e.message}`;
+    // A group keeps its first error's fields: that cell is the example.
+    if (!groups.has(key)) groups.set(key, { ...e, rows: [] });
+    const rows = groups.get(key).rows;
+    // A cell reported twice with the same message counts once.
+    if (rows[rows.length - 1] !== e.row) rows.push(e.row);
+  }
+  return [...groups.values()]
+    .sort((a, b) => a.row - b.row || a.column - b.column)
+    .map((g) => {
+      const letter = columnLetter(g.column);
+      const ranges = rowRanges(g.rows);
+      const shown = ranges.slice(0, maxRanges);
+      const address = ({ from, to }) =>
+        from === to ? `${letter}${from}` : `${letter}${from}:${letter}${to}`;
+      let where = shown.map(address).join(", ");
+      const listed = shown.reduce((sum, { from, to }) => sum + to - from + 1, 0);
+      if (g.rows.length > listed) where += ` and ${g.rows.length - listed} more`;
+      const details = [];
+      if (g.rows.length > 1) details.push(`${g.rows.length} cells`);
+      if (g.value !== "") {
+        const example = g.rows.length > 1
+          ? `${g.cell} is ${quoteValue(g.value)}`
+          : quoteValue(g.value);
+        details.push(g.note ? `${example}, ${g.note}` : example);
+      }
+      const extra = details.length ? ` (${details.join("; ")})` : "";
+      return `${g.label} ${g.message}: ${where}${extra}`;
+    });
+}
+
+const errExample = () => {
+// The rows your CSV or Excel parser returned, one array per line of the file.
+const rows = [
+  ["Name", "Email", "Signup date", "Seats"],
+  ["Yui Tanaka", "yui@example.jp", "2026-01-05", "3"],
+  ["Ken Mori", "ken@example", "2026-02-31", "2"],
+  ["", "ana@example.com", "2026-03-01", "0"],
+  ["Ana Silva", "Ana@Example.com", "31/03/2026", "1.5"],
+  [],
+  ["Lee Chen", "lee@example.com", "", ""],
+  ["Bo Berg", "bo@example.com", "2026-13-01", "12000"],
+];
+// From your column mapping step: the field "email" is in index 1 of each row.
+const columns = { name: 0, email: 1, signupDate: 2, seats: 3 };
+
+const result = validateRows(rows, 0, columns, FIELDS);
+const lines = [...result.fileErrors, ...summarizeErrors(result.errors)];
+if (result.moreErrors) {
+  const n = result.moreErrors;
+  lines.push(`${n} more ${n === 1 ? "problem was" : "problems were"} found but not listed.`);
+}
+// result.valid: [{ row: 2, data: {...} }, { row: 7, data: {...} }]
+// Show `lines` as plain text (for example with textContent): they contain
+// text from the user's file.
+  return { rows, columns, result, lines };
+};
+const ERR_LINES = "Email is not an email address: B3 (\"ken@example\")\nSignup date is not a real date: C3, C8 (2 cells; C3 is \"2026-02-31\")\nName is empty: A4\nSeats must be between 1 and 10000: D4, D8 (2 cells; D4 is \"0\")\nEmail is a duplicate: B5 (\"Ana@Example.com\", first seen in B4)\nSignup date is not a date in the form YYYY-MM-DD: C5 (\"31/03/2026\")\nSeats is not a whole number: D5 (\"1.5\")".split("\n");
+
+ok("err: checks accept good values and reject bad ones", () => {
+  assert.strictEqual(new Date(Date.UTC(2026, 1, 31)).toISOString().slice(0, 10), "2026-03-03"); // why isDate compares back
+  assert.deepStrictEqual(isEmail("Yui@Example.jp"), { value: "Yui@Example.jp", key: "yui@example.jp" });
+  for (const bad of ["ken@example", "yui example.jp", "@example.com", "a b@example.com", "yui@", ""]) assert.deepStrictEqual(isEmail(bad), { error: "is not an email address" }, bad);
+  assert.deepStrictEqual(isEmail("a@b..c"), { value: "a@b..c", key: "a@b..c" }); // a shape check only
+  assert.strictEqual(isEmail("\u200bken@example.com".trim()).value, "\u200bken@example.com"); // trim() keeps U+200B
+  assert.strictEqual("\u00a0ken@example.com ".trim(), "ken@example.com"); // but removes no-break spaces
+  assert.deepStrictEqual(isDate("2024-02-29"), { value: "2024-02-29" });
+  assert.strictEqual(new Date(Date.UTC(1, 0, 1)).getUTCFullYear(), 1901); // why isDate uses setUTCFullYear
+  for (const y of ["0001-01-01", "0099-12-31", "0004-02-29", "9999-12-31"]) assert.deepStrictEqual(isDate(y), { value: y }, y);
+  assert.deepStrictEqual(isDate("0001-02-29"), { error: "is not a real date" });
+  for (const bad of ["2026-02-29", "2026-02-31", "2026-13-01", "2026-00-10", "2026-04-31"]) assert.deepStrictEqual(isDate(bad), { error: "is not a real date" }, bad);
+  for (const bad of ["31/03/2026", "2026-1-01", "2026-01-05 10:00", "2026-01-05T13:30:00", "20260105", "5 Jan 2026", "46027"]) assert.deepStrictEqual(isDate(bad), { error: "is not a date in the form YYYY-MM-DD" }, bad);
+  const seats = isWholeNumber(1, 10000);
+  assert.deepStrictEqual(seats("3"), { value: 3 });
+  assert.deepStrictEqual(seats("10000"), { value: 10000 });
+  assert.deepStrictEqual(seats("1"), { value: 1 });
+  assert.deepStrictEqual(seats("0"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("-3"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("10001"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("99999999999999999999"), { error: "is too large" });
+  assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740991"), { value: 9007199254740991 });
+  assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740993"), { error: "is too large" });
+  for (const bad of ["1.5", "1,000", "1e3", "three", "3 seats", "+3", String(0.1 * 3 * 10 - 1)]) assert.deepStrictEqual(seats(bad), { error: "is not a whole number" }, bad);
+});
+ok("err: columnLetter", () => {
+  assert.deepStrictEqual([0, 25, 26, 27, 51, 52, 701, 702, 16383].map(columnLetter), ["A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA", "XFD"]);
+});
+ok("err: the example gives the lines shown in the post", () => {
+  const { result, lines } = errExample();
+  assert.deepStrictEqual(lines, ERR_LINES);
+  assert.deepStrictEqual(result.fileErrors, []);
+  assert.deepStrictEqual(result.errors.map((e) => e.cell), ["B3", "C3", "A4", "D4", "B5", "C5", "D5", "C8", "D8"]);
+  assert.deepStrictEqual(result.badRows, [3, 4, 5, 8]);
+  assert.deepStrictEqual(result.valid, [
+    { row: 2, data: { name: "Yui Tanaka", email: "yui@example.jp", signupDate: "2026-01-05", seats: 3 } },
+    { row: 7, data: { name: "Lee Chen", email: "lee@example.com", signupDate: null, seats: null } },
+  ]);
+  // The grid snippet gives what its comments say.
+  const cellsFn = new Function("result", "// For a grid: the messages for each cell, by address.\nconst messagesByCell = new Map();\nfor (const e of result.errors) {\n  const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : \"\"}`;\n  messagesByCell.set(e.cell, [...(messagesByCell.get(e.cell) ?? []), text]);\n}\nmessagesByCell.get(\"B5\"); // ['Email is a duplicate (first seen in B4)']\nmessagesByCell.has(\"A2\"); // false".replace(/\nmessagesByCell\.get[^\n]*\nmessagesByCell\.has[^\n]*$/, "") + "\nreturn messagesByCell;");
+  const byCell = cellsFn(result);
+  assert.deepStrictEqual(byCell.get("B5"), ["Email is a duplicate (first seen in B4)"]);
+  assert.strictEqual(byCell.has("A2"), false);
+  assert("// For a grid: the messages for each cell, by address.\nconst messagesByCell = new Map();\nfor (const e of result.errors) {\n  const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : \"\"}`;\n  messagesByCell.set(e.cell, [...(messagesByCell.get(e.cell) ?? []), text]);\n}\nmessagesByCell.get(\"B5\"); // ['Email is a duplicate (first seen in B4)']\nmessagesByCell.has(\"A2\"); // false".includes(`messagesByCell.get("B5"); // ['Email is a duplicate (first seen in B4)']`));
+  assert.strictEqual(byCell.size, 9);
+  const twoMsgs = cellsFn({ errors: [{ cell: "C3", label: "End", message: "is before Start" }, { cell: "C3", label: "End", message: "is in the future" }] });
+  assert.deepStrictEqual(twoMsgs.get("C3"), ["End is before Start", "End is in the future"]);
+  assert.deepStrictEqual(result.errors[4], { cell: "B5", column: 1, row: 5, label: "Email", value: "Ana@Example.com", message: "is a duplicate", note: "first seen in B4" });
+  assert.deepStrictEqual(result.errors[0], { cell: "B3", column: 1, row: 3, label: "Email", value: "ken@example", message: "is not an email address", note: undefined });
+  assert.strictEqual(result.moreErrors, 0);
+});
+ok("err: addresses follow the sheet, not the array", () => {
+  const { rows, columns } = errExample();
+  // The same table stored from B3: rows[0][0] is cell B3.
+  const r = validateRows(rows, 0, columns, FIELDS, { origin: { row: 2, col: 1 } });
+  assert.deepStrictEqual(r.errors.slice(0, 3).map((e) => e.cell), ["C5", "D5", "B6"]);
+  assert.deepStrictEqual(r.valid.map((v) => v.row), [4, 9]);
+  assert.deepStrictEqual(summarizeErrors(r.errors)[0], 'Email is not an email address: C5 ("ken@example")');
+  // A title and a blank line above the header: header index 2, data from row 4.
+  const titled = [["Customer export"], [], ...rows.slice(0, 3)];
+  assert.deepStrictEqual(validateRows(titled, 2, columns, FIELDS).errors.map((e) => e.cell), ["B5", "C5"]);
+  // Columns in another order, with an unmapped column in between that is never checked.
+  const moved = [["Seats", "Notes", "Email", "Name"], ["0", "<b>vip</b>", "x", "Yui"]];
+  const m = validateRows(moved, 0, { seats: 0, email: 2, name: 3 }, FIELDS);
+  assert.deepStrictEqual(m.errors.map((e) => e.cell), ["C2", "A2"]);
+  // A row is blank when its mapped columns are empty, even if another column has text.
+  const notes = [["Name", "Email", "Notes"], ["", "", "call back"], ["Yui", "yui@example.jp", ""]];
+  const n = validateRows(notes, 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([n.errors, n.valid.map((v) => v.row)], [[], [3]]);
+});
+ok("err: file-level errors stop row checks", () => {
+  const { rows } = errExample();
+  const r = validateRows(rows, 0, { name: 0, seats: 3 }, FIELDS);
+  assert.deepStrictEqual(r.fileErrors, ['No column for the required field "Email".']);
+  assert.deepStrictEqual([r.errors.length, r.valid.length, r.badRows.length], [0, 0, 0]);
+  const none = validateRows(rows, 0, {}, FIELDS);
+  assert.deepStrictEqual(none.fileErrors, ['No column for the required field "Name".', 'No column for the required field "Email".']);
+  const empty = validateRows([rows[0], [], ["", " ", null]], 0, { name: 0, email: 1, signupDate: 2, seats: 3 }, FIELDS);
+  assert.deepStrictEqual(empty.fileErrors, ["The file has no data rows."]);
+  assert.deepStrictEqual(validateRows([rows[0]], 0, { name: 0, email: 1 }, FIELDS).fileErrors, ["The file has no data rows."]);
+  assert.deepStrictEqual(validateRows([], 0, { name: 0, email: 1 }, FIELDS).fileErrors, ["The file has no data rows."]);
+  // Optional fields may be left unmapped: they are not in data at all.
+  const r2 = validateRows([["Name", "Email"], ["Yui", "yui@example.jp"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(r2.valid, [{ row: 2, data: { name: "Yui", email: "yui@example.jp" } }]);
+  // The imported email keeps its case; only the duplicate check ignores it.
+  const kept = validateRows([["Name", "Email"], ["Yui", "Yui@Example.jp"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.strictEqual(kept.valid[0].data.email, "Yui@Example.jp");
+});
+ok("err: spaces, numbers, short rows and missing cells", () => {
+  const head = ["Name", "Email", "Signup date", "Seats"];
+  const cols = { name: 0, email: 1, signupDate: 2, seats: 3 };
+  const r = validateRows([head,
+    ["  Yui  ", "\u00a0yui@example.jp ", "2026-01-05", 3],
+    ["Ken", "ken@example.com", 46027, 2.5],
+    ["", "", "", "4"],
+    [null, undefined],
+    ["Bo"],
+    ["Ana", "ana@example.com", "2026-03-01", 1e21]], 0, cols, FIELDS);
+  assert.deepStrictEqual(r.valid, [{ row: 2, data: { name: "Yui", email: "yui@example.jp", signupDate: "2026-01-05", seats: 3 } }]);
+  assert.deepStrictEqual(r.errors.map((e) => `${e.cell} ${e.message}`), [
+    "C3 is not a date in the form YYYY-MM-DD", "D3 is not a whole number",
+    "A4 is empty", "B4 is empty", "B6 is empty", "D7 is not a whole number"]);
+  assert.strictEqual(r.errors[0].value, "46027"); // an Excel date serial number, as text
+  // Floats, very large numbers and Date objects become text that the checks reject.
+  const odd = validateRows([head, ["Al", "al@x.io", new Date(Date.UTC(2026, 0, 5)), 0.1 + 0.2], ["Bo", "bo@x.io", "", 1e21]], 0, cols, FIELDS);
+  assert.deepStrictEqual(odd.errors.map((e) => `${e.cell} ${e.message}`), ["C2 is not a date in the form YYYY-MM-DD", "D2 is not a whole number", "D3 is not a whole number"]);
+  assert.deepStrictEqual([odd.errors[1].value, odd.errors[2].value], ["0.30000000000000004", "1e+21"]);
+  assert.deepStrictEqual(r.badRows, [3, 4, 6, 7]); // row 5 is blank
+});
+ok("err: duplicates, and the error limit", () => {
+  const rows = [["Name", "Email"], ...Array.from({ length: 6 }, (_, i) => [`P${i}`, i % 2 ? "Same@example.com" : "same@example.com"])];
+  const r = validateRows(rows, 0, { name: 0, email: 1 }, FIELDS, { maxErrors: 3 });
+  assert.deepStrictEqual(r.errors.map((e) => `${e.cell} ${e.message} ${e.note}`), ["B3 is a duplicate first seen in B2", "B4 is a duplicate first seen in B2", "B5 is a duplicate first seen in B2"]);
+  assert.strictEqual(r.moreErrors, 2);
+  assert.deepStrictEqual(r.badRows, [3, 4, 5, 6, 7]); // rows past the limit are still bad
+  assert.deepStrictEqual(summarizeErrors(r.errors), ['Email is a duplicate: B3:B5 (3 cells; B3 is "Same@example.com", first seen in B2)']);
+  // The first occurrence counts even if its row has another error.
+  const firstBad = validateRows([["Name", "Email"], ["", "a@x.io"], ["B", "a@x.io"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(firstBad.errors.map((e) => `${e.cell} ${e.message}`), ["A2 is empty", "B3 is a duplicate"]);
+  assert.deepStrictEqual(firstBad.valid, []);
+  // A zero-width space at the start survives trim(), so the duplicate is missed.
+  // A blank row between two bad rows splits the range.
+  const gap = validateRows([["Name", "Email"], ["A", "x"], [], ["B", "y"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(summarizeErrors(gap.errors), ['Email is not an email address: B2, B4 (2 cells; B2 is "x")']);
+  const zw = validateRows([["Name", "Email"], ["A", "ken@example.com"], ["B", "\u200bken@example.com"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([zw.errors.length, zw.valid.length], [0, 2]);
+  // An invalid value is not remembered as seen.
+  const invalid = validateRows([["Name", "Email"], ["A", "bad"], ["B", "bad"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(invalid.errors.map((e) => e.message), ["is not an email address", "is not an email address"]);
+  // The limit line in the example: one and several.
+  const many = [["Name", "Email"], ...Array.from({ length: 1003 }, (_, i) => [`P${i}`, "x"])];
+  const big = validateRows(many, 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([big.errors.length, big.moreErrors], [1000, 3]);
+  assert.deepStrictEqual(summarizeErrors(big.errors), ['Email is not an email address: B2:B1001 (1000 cells; B2 is "x")']);
+  const src = "// The rows your CSV or Excel parser returned, one array per line of the file.\nconst rows = [\n  [\"Name\", \"Email\", \"Signup date\", \"Seats\"],\n  [\"Yui Tanaka\", \"yui@example.jp\", \"2026-01-05\", \"3\"],\n  [\"Ken Mori\", \"ken@example\", \"2026-02-31\", \"2\"],\n  [\"\", \"ana@example.com\", \"2026-03-01\", \"0\"],\n  [\"Ana Silva\", \"Ana@Example.com\", \"31/03/2026\", \"1.5\"],\n  [],\n  [\"Lee Chen\", \"lee@example.com\", \"\", \"\"],\n  [\"Bo Berg\", \"bo@example.com\", \"2026-13-01\", \"12000\"],\n];\n// From your column mapping step: the field \"email\" is in index 1 of each row.\nconst columns = { name: 0, email: 1, signupDate: 2, seats: 3 };\n\nconst result = validateRows(rows, 0, columns, FIELDS);\nconst lines = [...result.fileErrors, ...summarizeErrors(result.errors)];\nif (result.moreErrors) {\n  const n = result.moreErrors;\n  lines.push(`${n} more ${n === 1 ? \"problem was\" : \"problems were\"} found but not listed.`);\n}\n// result.valid: [{ row: 2, data: {...} }, { row: 7, data: {...} }]\n// Show `lines` as plain text (for example with textContent): they contain\n// text from the user's file.";
+  const limitLine = (n) => new Function("n", "return `${n} more ${n === 1 ? \"problem was\" : \"problems were\"} found but not listed.`;")(n);
+  assert(src.includes('${n} more ${n === 1 ? "problem was" : "problems were"} found but not listed.'));
+  assert.deepStrictEqual([limitLine(1), limitLine(3)], ["1 more problem was found but not listed.", "3 more problems were found but not listed."]);
+});
+ok("err: summary ranges, limits and quoting", () => {
+  assert.deepStrictEqual(rowRanges([14, 15, 16, 20, 22, 23]), [{ from: 14, to: 16 }, { from: 20, to: 20 }, { from: 22, to: 23 }]);
+  assert.deepStrictEqual(rowRanges([2, 2, 3]), [{ from: 2, to: 3 }]);
+  const many = [2, 3, 5, 7, 9, 11, 12].map((row) => ({ cell: "AB" + row, column: 27, row, label: "Seats", value: "x", message: "is not a whole number" }));
+  assert.deepStrictEqual(summarizeErrors(many), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9 and 2 more (7 cells; AB2 is "x")']);
+  assert.deepStrictEqual(summarizeErrors(many, { maxRanges: 10 }), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9, AB11:AB12 (7 cells; AB2 is "x")']);
+  assert.deepStrictEqual(summarizeErrors([]), []);
+  assert.strictEqual(quoteValue('say "hi"\nnow'), '"say \\"hi\\"\\nnow"');
+  assert.strictEqual(quoteValue("x".repeat(40)), JSON.stringify("x".repeat(40)));
+  assert.strictEqual(quoteValue("x".repeat(45)), JSON.stringify("x".repeat(39) + "\u2026"));
+  assert.strictEqual(quoteValue("\u{1F600}".repeat(41)), JSON.stringify("\u{1F600}".repeat(39) + "\u2026"));
+  const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+  assert.strictEqual(quoteValue("x".repeat(38) + family + "yz"), JSON.stringify("x".repeat(38) + family + "\u2026"));
+  // Errors added out of order are sorted first.
+  const late = [9, 3, 4].map((row) => ({ cell: "C" + row, column: 2, row, label: "End", value: String(row), message: "is before Start" }));
+  assert.deepStrictEqual(summarizeErrors(late), ['End is before Start: C3:C4, C9 (3 cells; C3 is "3")']);
+  // The same cell reported twice with the same message counts once.
+  const twice = [3, 3, 4].map((row) => ({ cell: "C" + row, column: 2, row, label: "End", value: "x", message: "is before Start" }));
+  assert.deepStrictEqual(summarizeErrors(twice), ['End is before Start: C3:C4 (2 cells; C3 is "x")']);
+  assert.deepStrictEqual(summarizeErrors(twice.slice(0, 2)), ['End is before Start: C3 ("x")']);
+  // ...but with another message it gets its own line.
+  const other = [{ cell: "C3", column: 2, row: 3, label: "End", value: "x", message: "is before Start" }, { cell: "C3", column: 2, row: 3, label: "End", value: "x", message: "is in the future" }];
+  assert.strictEqual(summarizeErrors(other).length, 2);
+  // Duplicates of different first cells share one line; only the example's note is shown.
+  const dups = [["Name", "Email"], ["A", "a@x.io"], ["B", "b@x.io"], ["C", "a@x.io"], ["D", "b@x.io"]];
+  const dupErrors = validateRows(dups, 0, { name: 0, email: 1 }, FIELDS).errors;
+  assert.deepStrictEqual(dupErrors.map((e) => e.note), ["first seen in B2", "first seen in B3"]);
+  assert.deepStrictEqual(summarizeErrors(dupErrors), ['Email is a duplicate: B4:B5 (2 cells; B4 is "a@x.io", first seen in B2)']);
+  // Same problem in two columns: two lines, ordered by first row, then by column. Empty cells have no example.
+  const two = [
+    { cell: "D2", column: 3, row: 2, label: "Seats", value: "", message: "is empty" },
+    { cell: "A2", column: 0, row: 2, label: "Name", value: "", message: "is empty" },
+    { cell: "A9", column: 0, row: 9, label: "Name", value: "", message: "is empty" },
+  ];
+  assert.deepStrictEqual(summarizeErrors(two), ["Name is empty: A2, A9 (2 cells)", "Seats is empty: D2"]);
+});
+ok("err: snippets have no invisible characters", () => {
+  for (const s of ["// Each check gets the trimmed text of one cell and returns { value } or\n// { error }. The error completes a sentence that starts with the field's label.\n// An optional key is what unique fields compare: here, the address ignoring case.\nconst isEmail = (text) =>\n  /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(text)\n    ? { value: text, key: text.toLowerCase() }\n    : { error: \"is not an email address\" };\n\nconst isDate = (text) => {\n  const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(text);\n  if (!m) return { error: \"is not a date in the form YYYY-MM-DD\" };\n  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];\n  // setUTCFullYear, unlike Date.UTC, keeps years 0-99 as written.\n  const date = new Date(0);\n  date.setUTCFullYear(year, month - 1, day);\n  // It turns 2026-02-31 into March 3, so compare the parts back.\n  const same = date.getUTCFullYear() === year\n    && date.getUTCMonth() === month - 1\n    && date.getUTCDate() === day;\n  return same ? { value: text } : { error: \"is not a real date\" };\n};\n\nconst isWholeNumber = (min, max) => (text) => {\n  if (!/^-?\\d+$/.test(text)) return { error: \"is not a whole number\" };\n  const n = Number(text);\n  if (!Number.isSafeInteger(n)) return { error: \"is too large\" };\n  if (n < min || n > max) return { error: `must be between ${min} and ${max}` };\n  return { value: n };\n};\n\nconst FIELDS = [\n  { key: \"name\", label: \"Name\", required: true, check: (text) => ({ value: text }) },\n  { key: \"email\", label: \"Email\", required: true, unique: true, check: isEmail },\n  { key: \"signupDate\", label: \"Signup date\", check: isDate },\n  { key: \"seats\", label: \"Seats\", check: isWholeNumber(1, 10000) },\n];", "// 0 -> \"A\", 25 -> \"Z\", 26 -> \"AA\"\nconst columnLetter = (i) =>\n  (i >= 26 ? columnLetter(Math.floor(i / 26) - 1) : \"\")\n  + String.fromCharCode(65 + (i % 26));\n\n// rows: arrays of cell values from your parser (strings, numbers or empty).\n// headerIndex: which entry of rows is the header.\n// columns: { fieldKey: index in each row }, from your column mapping step.\n// origin: the sheet cell of rows[0][0], 0-based; A1 is { row: 0, col: 0 }.\nfunction validateRows(rows, headerIndex, columns, fields, options = {}) {\n  const { origin = { row: 0, col: 0 }, maxErrors = 1000 } = options;\n  const result = {\n    fileErrors: [], errors: [], moreErrors: 0, valid: [], badRows: [] };\n  for (const field of fields) {\n    if (field.required && columns[field.key] === undefined) {\n      result.fileErrors.push(`No column for the required field \"${field.label}\".`);\n    }\n  }\n  if (result.fileErrors.length) return result;\n\n  const mapped = fields.filter((f) => columns[f.key] !== undefined);\n  // For each unique field: converted value -> the cell where it was first seen.\n  const seen = new Map(\n    mapped.filter((f) => f.unique).map((f) => [f.key, new Map()]));\n  for (let i = headerIndex + 1; i < rows.length; i++) {\n    const row = rows[i] ?? [];\n    const texts = mapped.map((f) => String(row[columns[f.key]] ?? \"\").trim());\n    // A row is blank when its mapped cells are empty; other columns are ignored.\n    if (texts.every((t) => t === \"\")) continue;\n\n    const rowNumber = origin.row + i + 1; // the number a spreadsheet app shows\n    const data = {};\n    let rowHasError = false;\n    mapped.forEach((field, f) => {\n      const column = origin.col + columns[field.key];\n      const cell = columnLetter(column) + rowNumber;\n      const text = texts[f];\n      const report = (message, note) => {\n        rowHasError = true;\n        // Past maxErrors, errors are only counted, so the list stays small.\n        if (result.errors.length < maxErrors) {\n          result.errors.push({ cell, column, row: rowNumber, label: field.label,\n            value: text, message, note });\n        } else {\n          result.moreErrors++;\n        }\n      };\n      if (text === \"\") {\n        if (field.required) report(\"is empty\");\n        else data[field.key] = null;\n        return;\n      }\n      const checked = field.check(text);\n      if (\"error\" in checked) {\n        report(checked.error);\n        return;\n      }\n      const earlier = seen.get(field.key);\n      if (earlier) {\n        // The first occurrence counts even if its own row has another error.\n        const key = String(checked.key ?? checked.value);\n        if (earlier.has(key)) {\n          report(\"is a duplicate\", `first seen in ${earlier.get(key)}`);\n          return;\n        }\n        earlier.set(key, cell);\n      }\n      data[field.key] = checked.value;\n    });\n    if (rowHasError) result.badRows.push(rowNumber);\n    else result.valid.push({ row: rowNumber, data });\n  }\n  if (!result.valid.length && !result.badRows.length) {\n    result.fileErrors.push(\"The file has no data rows.\");\n  }\n  return result;\n}", "// Rows [14, 15, 16, 20] -> [{ from: 14, to: 16 }, { from: 20, to: 20 }]\nfunction rowRanges(rowNumbers) {\n  const ranges = [];\n  for (const n of rowNumbers) {\n    const last = ranges[ranges.length - 1];\n    if (last && n <= last.to) continue; // the same row twice\n    if (last && n === last.to + 1) last.to = n;\n    else ranges.push({ from: n, to: n });\n  }\n  return ranges;\n}\n\n// A cell value in quotes, with quotes and line breaks escaped, cut at max\n// characters. Counting graphemes (what a reader sees as one character)\n// means an emoji is never cut in half.\nconst graphemes = new Intl.Segmenter(undefined, { granularity: \"grapheme\" });\nfunction quoteValue(text, max = 40) {\n  const chars = Array.from(graphemes.segment(text), (part) => part.segment);\n  const short = chars.length > max ? chars.slice(0, max - 1).join(\"\") + \"\u2026\" : text;\n  return JSON.stringify(short);\n}\n\n// One line per column and message, in file order:\n// 'Signup date is not a real date: C3, C8 (2 cells; C3 is \"2026-02-31\")'\nfunction summarizeErrors(errors, { maxRanges = 4 } = {}) {\n  const groups = new Map();\n  // Errors you add yourself may come in any order, so sort a copy first.\n  const sorted = [...errors].sort((a, b) => a.row - b.row || a.column - b.column);\n  for (const e of sorted) {\n    const key = `${e.column} ${e.message}`;\n    // A group keeps its first error's fields: that cell is the example.\n    if (!groups.has(key)) groups.set(key, { ...e, rows: [] });\n    const rows = groups.get(key).rows;\n    // A cell reported twice with the same message counts once.\n    if (rows[rows.length - 1] !== e.row) rows.push(e.row);\n  }\n  return [...groups.values()]\n    .sort((a, b) => a.row - b.row || a.column - b.column)\n    .map((g) => {\n      const letter = columnLetter(g.column);\n      const ranges = rowRanges(g.rows);\n      const shown = ranges.slice(0, maxRanges);\n      const address = ({ from, to }) =>\n        from === to ? `${letter}${from}` : `${letter}${from}:${letter}${to}`;\n      let where = shown.map(address).join(\", \");\n      const listed = shown.reduce((sum, { from, to }) => sum + to - from + 1, 0);\n      if (g.rows.length > listed) where += ` and ${g.rows.length - listed} more`;\n      const details = [];\n      if (g.rows.length > 1) details.push(`${g.rows.length} cells`);\n      if (g.value !== \"\") {\n        const example = g.rows.length > 1\n          ? `${g.cell} is ${quoteValue(g.value)}`\n          : quoteValue(g.value);\n        details.push(g.note ? `${example}, ${g.note}` : example);\n      }\n      const extra = details.length ? ` (${details.join(\"; \")})` : \"\";\n      return `${g.label} ${g.message}: ${where}${extra}`;\n    });\n}", "// The rows your CSV or Excel parser returned, one array per line of the file.\nconst rows = [\n  [\"Name\", \"Email\", \"Signup date\", \"Seats\"],\n  [\"Yui Tanaka\", \"yui@example.jp\", \"2026-01-05\", \"3\"],\n  [\"Ken Mori\", \"ken@example\", \"2026-02-31\", \"2\"],\n  [\"\", \"ana@example.com\", \"2026-03-01\", \"0\"],\n  [\"Ana Silva\", \"Ana@Example.com\", \"31/03/2026\", \"1.5\"],\n  [],\n  [\"Lee Chen\", \"lee@example.com\", \"\", \"\"],\n  [\"Bo Berg\", \"bo@example.com\", \"2026-13-01\", \"12000\"],\n];\n// From your column mapping step: the field \"email\" is in index 1 of each row.\nconst columns = { name: 0, email: 1, signupDate: 2, seats: 3 };\n\nconst result = validateRows(rows, 0, columns, FIELDS);\nconst lines = [...result.fileErrors, ...summarizeErrors(result.errors)];\nif (result.moreErrors) {\n  const n = result.moreErrors;\n  lines.push(`${n} more ${n === 1 ? \"problem was\" : \"problems were\"} found but not listed.`);\n}\n// result.valid: [{ row: 2, data: {...} }, { row: 7, data: {...} }]\n// Show `lines` as plain text (for example with textContent): they contain\n// text from the user's file.", "Email is not an email address: B3 (\"ken@example\")\nSignup date is not a real date: C3, C8 (2 cells; C3 is \"2026-02-31\")\nName is empty: A4\nSeats must be between 1 and 10000: D4, D8 (2 cells; D4 is \"0\")\nEmail is a duplicate: B5 (\"Ana@Example.com\", first seen in B4)\nSignup date is not a date in the form YYYY-MM-DD: C5 (\"31/03/2026\")\nSeats is not a whole number: D5 (\"1.5\")", "// For a grid: the messages for each cell, by address.\nconst messagesByCell = new Map();\nfor (const e of result.errors) {\n  const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : \"\"}`;\n  messagesByCell.set(e.cell, [...(messagesByCell.get(e.cell) ?? []), text]);\n}\nmessagesByCell.get(\"B5\"); // ['Email is a duplicate (first seen in B4)']\nmessagesByCell.has(\"A2\"); // false"]) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+});
+}

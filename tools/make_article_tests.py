@@ -1886,4 +1886,209 @@ for _k in _th_names:
 TH_TESTS = TH_TESTS.replace("%%TH_ALL_JSON%%", _json.dumps([globals()[k] for k in _th_names]))
 TH_TESTS = TH_TESTS.replace("%%XLSX_VERSION%%", "0.20.3")
 out += TH_TESTS
+
+# --- blog/show-import-errors-by-cell-javascript ---
+_err_names = ["ERR_CHECKS", "ERR_VALIDATE", "ERR_SUMMARY", "ERR_USE", "ERR_LINES", "ERR_CELLS"]
+ERR_TESTS = r"""
+// --- blog/show-import-errors-by-cell-javascript ---
+{
+%%ERR_CHECKS%%
+
+%%ERR_VALIDATE%%
+
+%%ERR_SUMMARY%%
+
+const errExample = () => {
+%%ERR_USE%%
+  return { rows, columns, result, lines };
+};
+const ERR_LINES = %%ERR_LINES_JSON%%.split("\n");
+
+ok("err: checks accept good values and reject bad ones", () => {
+  assert.strictEqual(new Date(Date.UTC(2026, 1, 31)).toISOString().slice(0, 10), "2026-03-03"); // why isDate compares back
+  assert.deepStrictEqual(isEmail("Yui@Example.jp"), { value: "Yui@Example.jp", key: "yui@example.jp" });
+  for (const bad of ["ken@example", "yui example.jp", "@example.com", "a b@example.com", "yui@", ""]) assert.deepStrictEqual(isEmail(bad), { error: "is not an email address" }, bad);
+  assert.deepStrictEqual(isEmail("a@b..c"), { value: "a@b..c", key: "a@b..c" }); // a shape check only
+  assert.strictEqual(isEmail("\u200bken@example.com".trim()).value, "\u200bken@example.com"); // trim() keeps U+200B
+  assert.strictEqual("\u00a0ken@example.com ".trim(), "ken@example.com"); // but removes no-break spaces
+  assert.deepStrictEqual(isDate("2024-02-29"), { value: "2024-02-29" });
+  assert.strictEqual(new Date(Date.UTC(1, 0, 1)).getUTCFullYear(), 1901); // why isDate uses setUTCFullYear
+  for (const y of ["0001-01-01", "0099-12-31", "0004-02-29", "9999-12-31"]) assert.deepStrictEqual(isDate(y), { value: y }, y);
+  assert.deepStrictEqual(isDate("0001-02-29"), { error: "is not a real date" });
+  for (const bad of ["2026-02-29", "2026-02-31", "2026-13-01", "2026-00-10", "2026-04-31"]) assert.deepStrictEqual(isDate(bad), { error: "is not a real date" }, bad);
+  for (const bad of ["31/03/2026", "2026-1-01", "2026-01-05 10:00", "2026-01-05T13:30:00", "20260105", "5 Jan 2026", "46027"]) assert.deepStrictEqual(isDate(bad), { error: "is not a date in the form YYYY-MM-DD" }, bad);
+  const seats = isWholeNumber(1, 10000);
+  assert.deepStrictEqual(seats("3"), { value: 3 });
+  assert.deepStrictEqual(seats("10000"), { value: 10000 });
+  assert.deepStrictEqual(seats("1"), { value: 1 });
+  assert.deepStrictEqual(seats("0"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("-3"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("10001"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("99999999999999999999"), { error: "is too large" });
+  assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740991"), { value: 9007199254740991 });
+  assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740993"), { error: "is too large" });
+  for (const bad of ["1.5", "1,000", "1e3", "three", "3 seats", "+3", String(0.1 * 3 * 10 - 1)]) assert.deepStrictEqual(seats(bad), { error: "is not a whole number" }, bad);
+});
+ok("err: columnLetter", () => {
+  assert.deepStrictEqual([0, 25, 26, 27, 51, 52, 701, 702, 16383].map(columnLetter), ["A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA", "XFD"]);
+});
+ok("err: the example gives the lines shown in the post", () => {
+  const { result, lines } = errExample();
+  assert.deepStrictEqual(lines, ERR_LINES);
+  assert.deepStrictEqual(result.fileErrors, []);
+  assert.deepStrictEqual(result.errors.map((e) => e.cell), ["B3", "C3", "A4", "D4", "B5", "C5", "D5", "C8", "D8"]);
+  assert.deepStrictEqual(result.badRows, [3, 4, 5, 8]);
+  assert.deepStrictEqual(result.valid, [
+    { row: 2, data: { name: "Yui Tanaka", email: "yui@example.jp", signupDate: "2026-01-05", seats: 3 } },
+    { row: 7, data: { name: "Lee Chen", email: "lee@example.com", signupDate: null, seats: null } },
+  ]);
+  // The grid snippet gives what its comments say.
+  const cellsFn = new Function("result", %%ERR_CELLS_JSON%%.replace(/\nmessagesByCell\.get[^\n]*\nmessagesByCell\.has[^\n]*$/, "") + "\nreturn messagesByCell;");
+  const byCell = cellsFn(result);
+  assert.deepStrictEqual(byCell.get("B5"), ["Email is a duplicate (first seen in B4)"]);
+  assert.strictEqual(byCell.has("A2"), false);
+  assert(%%ERR_CELLS_JSON%%.includes(`messagesByCell.get("B5"); // ['Email is a duplicate (first seen in B4)']`));
+  assert.strictEqual(byCell.size, 9);
+  const twoMsgs = cellsFn({ errors: [{ cell: "C3", label: "End", message: "is before Start" }, { cell: "C3", label: "End", message: "is in the future" }] });
+  assert.deepStrictEqual(twoMsgs.get("C3"), ["End is before Start", "End is in the future"]);
+  assert.deepStrictEqual(result.errors[4], { cell: "B5", column: 1, row: 5, label: "Email", value: "Ana@Example.com", message: "is a duplicate", note: "first seen in B4" });
+  assert.deepStrictEqual(result.errors[0], { cell: "B3", column: 1, row: 3, label: "Email", value: "ken@example", message: "is not an email address", note: undefined });
+  assert.strictEqual(result.moreErrors, 0);
+});
+ok("err: addresses follow the sheet, not the array", () => {
+  const { rows, columns } = errExample();
+  // The same table stored from B3: rows[0][0] is cell B3.
+  const r = validateRows(rows, 0, columns, FIELDS, { origin: { row: 2, col: 1 } });
+  assert.deepStrictEqual(r.errors.slice(0, 3).map((e) => e.cell), ["C5", "D5", "B6"]);
+  assert.deepStrictEqual(r.valid.map((v) => v.row), [4, 9]);
+  assert.deepStrictEqual(summarizeErrors(r.errors)[0], 'Email is not an email address: C5 ("ken@example")');
+  // A title and a blank line above the header: header index 2, data from row 4.
+  const titled = [["Customer export"], [], ...rows.slice(0, 3)];
+  assert.deepStrictEqual(validateRows(titled, 2, columns, FIELDS).errors.map((e) => e.cell), ["B5", "C5"]);
+  // Columns in another order, with an unmapped column in between that is never checked.
+  const moved = [["Seats", "Notes", "Email", "Name"], ["0", "<b>vip</b>", "x", "Yui"]];
+  const m = validateRows(moved, 0, { seats: 0, email: 2, name: 3 }, FIELDS);
+  assert.deepStrictEqual(m.errors.map((e) => e.cell), ["C2", "A2"]);
+  // A row is blank when its mapped columns are empty, even if another column has text.
+  const notes = [["Name", "Email", "Notes"], ["", "", "call back"], ["Yui", "yui@example.jp", ""]];
+  const n = validateRows(notes, 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([n.errors, n.valid.map((v) => v.row)], [[], [3]]);
+});
+ok("err: file-level errors stop row checks", () => {
+  const { rows } = errExample();
+  const r = validateRows(rows, 0, { name: 0, seats: 3 }, FIELDS);
+  assert.deepStrictEqual(r.fileErrors, ['No column for the required field "Email".']);
+  assert.deepStrictEqual([r.errors.length, r.valid.length, r.badRows.length], [0, 0, 0]);
+  const none = validateRows(rows, 0, {}, FIELDS);
+  assert.deepStrictEqual(none.fileErrors, ['No column for the required field "Name".', 'No column for the required field "Email".']);
+  const empty = validateRows([rows[0], [], ["", " ", null]], 0, { name: 0, email: 1, signupDate: 2, seats: 3 }, FIELDS);
+  assert.deepStrictEqual(empty.fileErrors, ["The file has no data rows."]);
+  assert.deepStrictEqual(validateRows([rows[0]], 0, { name: 0, email: 1 }, FIELDS).fileErrors, ["The file has no data rows."]);
+  assert.deepStrictEqual(validateRows([], 0, { name: 0, email: 1 }, FIELDS).fileErrors, ["The file has no data rows."]);
+  // Optional fields may be left unmapped: they are not in data at all.
+  const r2 = validateRows([["Name", "Email"], ["Yui", "yui@example.jp"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(r2.valid, [{ row: 2, data: { name: "Yui", email: "yui@example.jp" } }]);
+  // The imported email keeps its case; only the duplicate check ignores it.
+  const kept = validateRows([["Name", "Email"], ["Yui", "Yui@Example.jp"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.strictEqual(kept.valid[0].data.email, "Yui@Example.jp");
+});
+ok("err: spaces, numbers, short rows and missing cells", () => {
+  const head = ["Name", "Email", "Signup date", "Seats"];
+  const cols = { name: 0, email: 1, signupDate: 2, seats: 3 };
+  const r = validateRows([head,
+    ["  Yui  ", "\u00a0yui@example.jp ", "2026-01-05", 3],
+    ["Ken", "ken@example.com", 46027, 2.5],
+    ["", "", "", "4"],
+    [null, undefined],
+    ["Bo"],
+    ["Ana", "ana@example.com", "2026-03-01", 1e21]], 0, cols, FIELDS);
+  assert.deepStrictEqual(r.valid, [{ row: 2, data: { name: "Yui", email: "yui@example.jp", signupDate: "2026-01-05", seats: 3 } }]);
+  assert.deepStrictEqual(r.errors.map((e) => `${e.cell} ${e.message}`), [
+    "C3 is not a date in the form YYYY-MM-DD", "D3 is not a whole number",
+    "A4 is empty", "B4 is empty", "B6 is empty", "D7 is not a whole number"]);
+  assert.strictEqual(r.errors[0].value, "46027"); // an Excel date serial number, as text
+  // Floats, very large numbers and Date objects become text that the checks reject.
+  const odd = validateRows([head, ["Al", "al@x.io", new Date(Date.UTC(2026, 0, 5)), 0.1 + 0.2], ["Bo", "bo@x.io", "", 1e21]], 0, cols, FIELDS);
+  assert.deepStrictEqual(odd.errors.map((e) => `${e.cell} ${e.message}`), ["C2 is not a date in the form YYYY-MM-DD", "D2 is not a whole number", "D3 is not a whole number"]);
+  assert.deepStrictEqual([odd.errors[1].value, odd.errors[2].value], ["0.30000000000000004", "1e+21"]);
+  assert.deepStrictEqual(r.badRows, [3, 4, 6, 7]); // row 5 is blank
+});
+ok("err: duplicates, and the error limit", () => {
+  const rows = [["Name", "Email"], ...Array.from({ length: 6 }, (_, i) => [`P${i}`, i % 2 ? "Same@example.com" : "same@example.com"])];
+  const r = validateRows(rows, 0, { name: 0, email: 1 }, FIELDS, { maxErrors: 3 });
+  assert.deepStrictEqual(r.errors.map((e) => `${e.cell} ${e.message} ${e.note}`), ["B3 is a duplicate first seen in B2", "B4 is a duplicate first seen in B2", "B5 is a duplicate first seen in B2"]);
+  assert.strictEqual(r.moreErrors, 2);
+  assert.deepStrictEqual(r.badRows, [3, 4, 5, 6, 7]); // rows past the limit are still bad
+  assert.deepStrictEqual(summarizeErrors(r.errors), ['Email is a duplicate: B3:B5 (3 cells; B3 is "Same@example.com", first seen in B2)']);
+  // The first occurrence counts even if its row has another error.
+  const firstBad = validateRows([["Name", "Email"], ["", "a@x.io"], ["B", "a@x.io"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(firstBad.errors.map((e) => `${e.cell} ${e.message}`), ["A2 is empty", "B3 is a duplicate"]);
+  assert.deepStrictEqual(firstBad.valid, []);
+  // A zero-width space at the start survives trim(), so the duplicate is missed.
+  // A blank row between two bad rows splits the range.
+  const gap = validateRows([["Name", "Email"], ["A", "x"], [], ["B", "y"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(summarizeErrors(gap.errors), ['Email is not an email address: B2, B4 (2 cells; B2 is "x")']);
+  const zw = validateRows([["Name", "Email"], ["A", "ken@example.com"], ["B", "\u200bken@example.com"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([zw.errors.length, zw.valid.length], [0, 2]);
+  // An invalid value is not remembered as seen.
+  const invalid = validateRows([["Name", "Email"], ["A", "bad"], ["B", "bad"]], 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual(invalid.errors.map((e) => e.message), ["is not an email address", "is not an email address"]);
+  // The limit line in the example: one and several.
+  const many = [["Name", "Email"], ...Array.from({ length: 1003 }, (_, i) => [`P${i}`, "x"])];
+  const big = validateRows(many, 0, { name: 0, email: 1 }, FIELDS);
+  assert.deepStrictEqual([big.errors.length, big.moreErrors], [1000, 3]);
+  assert.deepStrictEqual(summarizeErrors(big.errors), ['Email is not an email address: B2:B1001 (1000 cells; B2 is "x")']);
+  const src = %%ERR_USE_JSON%%;
+  const limitLine = (n) => new Function("n", "return `${n} more ${n === 1 ? \"problem was\" : \"problems were\"} found but not listed.`;")(n);
+  assert(src.includes('${n} more ${n === 1 ? "problem was" : "problems were"} found but not listed.'));
+  assert.deepStrictEqual([limitLine(1), limitLine(3)], ["1 more problem was found but not listed.", "3 more problems were found but not listed."]);
+});
+ok("err: summary ranges, limits and quoting", () => {
+  assert.deepStrictEqual(rowRanges([14, 15, 16, 20, 22, 23]), [{ from: 14, to: 16 }, { from: 20, to: 20 }, { from: 22, to: 23 }]);
+  assert.deepStrictEqual(rowRanges([2, 2, 3]), [{ from: 2, to: 3 }]);
+  const many = [2, 3, 5, 7, 9, 11, 12].map((row) => ({ cell: "AB" + row, column: 27, row, label: "Seats", value: "x", message: "is not a whole number" }));
+  assert.deepStrictEqual(summarizeErrors(many), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9 and 2 more (7 cells; AB2 is "x")']);
+  assert.deepStrictEqual(summarizeErrors(many, { maxRanges: 10 }), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9, AB11:AB12 (7 cells; AB2 is "x")']);
+  assert.deepStrictEqual(summarizeErrors([]), []);
+  assert.strictEqual(quoteValue('say "hi"\nnow'), '"say \\"hi\\"\\nnow"');
+  assert.strictEqual(quoteValue("x".repeat(40)), JSON.stringify("x".repeat(40)));
+  assert.strictEqual(quoteValue("x".repeat(45)), JSON.stringify("x".repeat(39) + "\u2026"));
+  assert.strictEqual(quoteValue("\u{1F600}".repeat(41)), JSON.stringify("\u{1F600}".repeat(39) + "\u2026"));
+  const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+  assert.strictEqual(quoteValue("x".repeat(38) + family + "yz"), JSON.stringify("x".repeat(38) + family + "\u2026"));
+  // Errors added out of order are sorted first.
+  const late = [9, 3, 4].map((row) => ({ cell: "C" + row, column: 2, row, label: "End", value: String(row), message: "is before Start" }));
+  assert.deepStrictEqual(summarizeErrors(late), ['End is before Start: C3:C4, C9 (3 cells; C3 is "3")']);
+  // The same cell reported twice with the same message counts once.
+  const twice = [3, 3, 4].map((row) => ({ cell: "C" + row, column: 2, row, label: "End", value: "x", message: "is before Start" }));
+  assert.deepStrictEqual(summarizeErrors(twice), ['End is before Start: C3:C4 (2 cells; C3 is "x")']);
+  assert.deepStrictEqual(summarizeErrors(twice.slice(0, 2)), ['End is before Start: C3 ("x")']);
+  // ...but with another message it gets its own line.
+  const other = [{ cell: "C3", column: 2, row: 3, label: "End", value: "x", message: "is before Start" }, { cell: "C3", column: 2, row: 3, label: "End", value: "x", message: "is in the future" }];
+  assert.strictEqual(summarizeErrors(other).length, 2);
+  // Duplicates of different first cells share one line; only the example's note is shown.
+  const dups = [["Name", "Email"], ["A", "a@x.io"], ["B", "b@x.io"], ["C", "a@x.io"], ["D", "b@x.io"]];
+  const dupErrors = validateRows(dups, 0, { name: 0, email: 1 }, FIELDS).errors;
+  assert.deepStrictEqual(dupErrors.map((e) => e.note), ["first seen in B2", "first seen in B3"]);
+  assert.deepStrictEqual(summarizeErrors(dupErrors), ['Email is a duplicate: B4:B5 (2 cells; B4 is "a@x.io", first seen in B2)']);
+  // Same problem in two columns: two lines, ordered by first row, then by column. Empty cells have no example.
+  const two = [
+    { cell: "D2", column: 3, row: 2, label: "Seats", value: "", message: "is empty" },
+    { cell: "A2", column: 0, row: 2, label: "Name", value: "", message: "is empty" },
+    { cell: "A9", column: 0, row: 9, label: "Name", value: "", message: "is empty" },
+  ];
+  assert.deepStrictEqual(summarizeErrors(two), ["Name is empty: A2, A9 (2 cells)", "Seats is empty: D2"]);
+});
+ok("err: snippets have no invisible characters", () => {
+  for (const s of %%ERR_ALL_JSON%%) assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+});
+}
+"""
+for _k in ["ERR_CHECKS", "ERR_VALIDATE", "ERR_SUMMARY", "ERR_USE"]:
+    ERR_TESTS = ERR_TESTS.replace("%%" + _k + "%%", globals()[_k])
+for _k in _err_names:
+    ERR_TESTS = ERR_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+ERR_TESTS = ERR_TESTS.replace("%%ERR_ALL_JSON%%", _json.dumps([globals()[k] for k in _err_names]))
+out += ERR_TESTS
+
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

@@ -25,6 +25,7 @@
 <h1>The SheetSift blog</h1>
 <p class="meta">Practical notes on importing the spreadsheets real customers send.</p>
 <ul class="posts">
+<li><a href="show-import-errors-by-cell-javascript/">Show CSV and Excel import errors by cell address in JavaScript</a><p>Tell users &quot;Signup date is not a real date: C3, C8&quot; instead of &quot;Invalid file&quot;. Tested plain JavaScript that checks every cell and groups the errors.</p></li>
 <li><a href="read-two-row-excel-header-sheetjs/">Read two-row Excel headers with merged cells in SheetJS</a><p>SheetJS reads one header row, so &quot;Q1&quot; merged over Revenue and Cost gives __EMPTY keys. A tested function that names the columns &quot;Q1 Revenue&quot; instead.</p></li>
 <li><a href="fill-merged-cells-excel-import-sheetjs/">Fill merged cells in Excel imports with SheetJS</a><p>SheetJS stores a merged cell&#x27;s value in its first cell only. Tested JavaScript that fills merged group labels and reports the merges it should not guess.</p></li>
 <li><a href="detect-lookalike-cyrillic-greek-letters-javascript/">Detect lookalike Cyrillic and Greek letters in JavaScript</a><p>An email with a Cyrillic &quot;а&quot; looks right but never matches. Tested JavaScript that flags mixed-script names and non-ASCII IDs in CSV and Excel imports.</p></li>
