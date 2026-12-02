@@ -1886,4 +1886,156 @@ for _k in _th_names:
 TH_TESTS = TH_TESTS.replace("%%TH_ALL_JSON%%", _json.dumps([globals()[k] for k in _th_names]))
 TH_TESTS = TH_TESTS.replace("%%XLSX_VERSION%%", "0.20.3")
 out += TH_TESTS
+# --- blog/find-homoglyph-duplicates-javascript ---
+_cf_names = ["CF_PROBLEM", "CF_PARSE", "CF_SKELETON", "CF_FIND", "CF_LOAD", "CF_EXAMPLE"]
+_cf_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/find-homoglyph-duplicates-javascript.html")).read()
+_cf_table = []
+for _a, _b, _row in _re.findall(r'<tr class="cf" data-a="([^"]*)" data-b="([^"]*)">(.*?)</tr>', _cf_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    _cf_table.append([_a.encode().decode("unicode_escape"), _b.encode().decode("unicode_escape"), _cells])
+assert len(_cf_table) == 11, len(_cf_table)
+assert _ud.name("\u0430") == "CYRILLIC SMALL LETTER A" and _ud.name("\u04cf") == "CYRILLIC SMALL LETTER PALOCHKA"
+assert _ud.name("\u2013") == "EN DASH" and _ud.name("\u200b") == "ZERO WIDTH SPACE" and _ud.name("\u4e00") == "CJK UNIFIED IDEOGRAPH-4E00"
+assert _ud.name("\u30fc") == "KATAKANA-HIRAGANA PROLONGED SOUND MARK"
+CF_TESTS = r"""
+// --- blog/find-homoglyph-duplicates-javascript ---
+{
+%%CF_PARSE%%
+%%CF_SKELETON%%
+%%CF_FIND%%
+const cfPath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const cfText = require("fs").readFileSync(cfPath, "utf8");
+const prototypes = parseConfusables(cfText);
+const same = (a, b) => skeleton(a, prototypes) === skeleton(b, prototypes);
+const throwsLine = (text, pattern) => assert.throws(() => parseConfusables(text), pattern);
+
+ok("cf: the data file is the version, size and entry count the post names", () => {
+  assert(/^# Date: 2026-08-06/m.test(cfText) && /^# Version: 18\.0\.0$/m.test(cfText));
+  assert.strictEqual(prototypes.size, 6712);
+  const bytes = require("fs").statSync(cfPath).size;
+  assert.strictEqual(Math.round(bytes / 1000), 763);
+  assert.strictEqual(Math.round(require("zlib").gzipSync(require("fs").readFileSync(cfPath), { level: 9 }).length / 1000), 137);
+  for (const source of prototypes.keys()) assert.strictEqual([...source].length, 1);
+  assert(!cfText.includes("\r") && cfText.charCodeAt(0) !== 0xfeff);
+});
+ok("cf: the two lines quoted in the post", () => {
+  assert(/^0430 ;\t0061 ;\tMA\t/m.test(cfText) && /^006D ;\t0072 006E ;\tMA\t/m.test(cfText));
+  assert.strictEqual(prototypes.get("\u0430"), "a");
+  assert.strictEqual(prototypes.get("m"), "rn");
+});
+ok("cf: parseConfusables rejects what is not the file", () => {
+  throwsLine("<!DOCTYPE html>\n<html>", /line 1: not/);
+  throwsLine("# confusables.txt\n\n0430 ; 0061\n", /line 3: not/);
+  throwsLine("0430 ; 0061 ; MA\nhello ; 0061 ; MA\n", /line 2: not/);
+  throwsLine("0430 ; 61 ; MA\n", /line 1: not/);
+  throwsLine("", /no entries/);
+  throwsLine("# only comments\n\n", /no entries/);
+  // Windows line ends, a trailing comment and tabs are fine.
+  const small = parseConfusables("0430 ;\t0061 ;\tMA\t# ( \u0430 \u2192 a )\r\n006D ; 0072 006E ; MA\r\n");
+  assert.deepStrictEqual([...small], [["\u0430", "a"], ["m", "rn"]]);
+});
+ok("cf: the skeleton table in the post matches the data", () => {
+  for (const [a, b, [shownA, shownB, , answer]] of %%CF_TABLE_JSON%%) {
+    const show = (v) => v.replace(/\u200b/g, "\\u200b").replace(/\u00a0/g, "\\u00a0");
+    assert.strictEqual(shownA, show(a)); assert.strictEqual(shownB, show(b));
+    assert.strictEqual(same(a, b) ? "yes" : "no", answer, a + " / " + b);
+    assert.notStrictEqual(a, b);
+  }
+});
+ok("cf: skeleton details the post states", () => {
+  assert.strictEqual(skeleton("anna@example.com", prototypes), "anna@exarnple.corn");
+  assert(same("bo@example.com", "bo@exa\u00admple.com")); // soft hyphen is ignorable too
+  assert(same("Circle", "Circle\u200d"));
+  assert(!same("bo@example.com", "bo@exmaple.com")); // a typo is not a lookalike
+  assert(same("1", "l") && same("I", "l") && same("0", "O"));
+  assert(same("\uff41", "a")); // full-width letters too
+  assert(!same("A", "\u0430")); // case: lowercase first
+  assert(same("bo@example.com", "bo@ex\u0430mple.com".toLowerCase()));
+  assert.strictEqual("bo@ex\u0430mple.com".normalize("NFKC"), "bo@ex\u0430mple.com"); // normalization keeps them apart
+  assert.notStrictEqual("rnia".normalize("NFKC"), "mia");
+});
+ok("cf: the problem lines give what the comment says", () => {
+  const src = %%CF_PROBLEM_JSON%%;
+  const result = new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))();
+  assert.deepStrictEqual(result, []);
+  assert(src.includes("// [] - no match"));
+});
+ok("cf: the example prints what its comments say", () => {
+  const src = %%CF_EXAMPLE_JSON%%;
+  const logs = [];
+  const last = new Function("prototypes", "findLookalikes", "console",
+    src.replace(/\nfindLookalikes\(\["SKU-10"/, "\nreturn findLookalikes([\"SKU-10\"")
+  )(prototypes, findLookalikes, { log: (line) => logs.push(line) });
+  const expectedLogs = src.split("\n").filter((l) => /^\/\/ (Row | {2}Did)/.test(l)).map((l) => l.slice(3));
+  assert.deepStrictEqual(logs, expectedLogs);
+  assert.strictEqual(logs.length, 4);
+  const shown = src.split("\n").filter((l) => l.startsWith("// [ "))[0].slice(3);
+  assert.strictEqual(require("util").inspect(last), shown);
+});
+ok("cf: findLookalikes suggestions, order, empty cells and numbers", () => {
+  // Several known matches: no suggestion; known values come first.
+  assert.deepStrictEqual(findLookalikes(["SKU-1O"], prototypes, ["SKU-10", "SKU-IO"]),
+    [{ index: 0, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: null }]);
+  // A value you already store exactly is not reported, even if it has lookalikes.
+  assert.deepStrictEqual(findLookalikes(["SKU-10", "SKU-IO"], prototypes, ["SKU-10", "SKU-IO"]), []);
+  // Values and known values are trimmed; empty and null known values are ignored.
+  assert.deepStrictEqual(findLookalikes([" bo@ex\u0430mple.com "], prototypes, ["bo@example.com ", null, undefined, ""]),
+    [{ index: 0, value: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], suggestion: "bo@example.com" }]);
+  assert.deepStrictEqual(findLookalikes(["bo@example.com "], prototypes, ["bo@example.com"]), []);
+  // Lowercasing first hides I/1 matches: i is not like 1.
+  assert.deepStrictEqual(findLookalikes(["sku-io"], prototypes, ["sku-10"]), []);
+  assert.strictEqual(findLookalikes(["SKU-IO"], prototypes, ["SKU-10"]).length, 1);
+  // A value like a stored value and like another row: the stored one is the suggestion.
+  assert.deepStrictEqual(findLookalikes(["SKU-IO", "SKU-1O"], prototypes, ["SKU-10"])[1],
+    { index: 1, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: "SKU-10" });
+  // Real ASCII addresses collide through m/rn, as the Limits say.
+  assert(same("arnie@example.com", "amie@example.com"));
+  // NFKC first makes full-width IDs match, as the post says.
+  assert.strictEqual("\uff33\uff2b\uff35\uff0d\uff11\uff10".normalize("NFKC"), "SKU-10");
+  // Japanese text: the long vowel mark and the kanji for one look alike.
+  assert.strictEqual(findLookalikes(["\u30b9\u30fc\u30d1\u30fc"], prototypes, ["\u30b9\u4e00\u30d1\u30fc"]).length, 1);
+  // Known first, then the file's values in file order.
+  assert.deepStrictEqual(findLookalikes(["SKU-IO", "SKU-1O"], prototypes, ["SKU-10"])[0].looksLike, ["SKU-10", "SKU-1O"]);
+  // Exact duplicates, empty cells, null and undefined are not reported.
+  assert.deepStrictEqual(findLookalikes(["a@x.io", "a@x.io", "", null, undefined], prototypes, ["a@x.io"]), []);
+  // Numbers are compared as text.
+  assert.deepStrictEqual(findLookalikes([10, "IO"], prototypes, [10]),
+    [{ index: 1, value: "IO", looksLike: ["10"], suggestion: "10" }]);
+  // index is the position in values, so empty cells keep row numbers right.
+  assert.strictEqual(findLookalikes(["", "bo@ex\u0430mple.com"], prototypes, ["bo@example.com"])[0].index, 1);
+  // Without known values, nothing gets a suggestion.
+  assert(findLookalikes(["SKU-10", "SKU-IO"], prototypes).every((p) => p.suggestion === null));
+});
+ok("cf: 20,000 rows take well under a second", () => {
+  const values = Array.from({ length: 20000 }, (_, i) => `user${i}@example.com`);
+  values.push("user1@ex\u0430mple.com");
+  const start = Date.now();
+  const problems = findLookalikes(values, prototypes, ["user1@example.com"]);
+  assert(Date.now() - start < 1000);
+  assert.deepStrictEqual(problems.map((p) => p.index), [20000]);
+});
+ok("cf: the load snippet works and refuses a bad response", async () => {
+  const run = (fetch) => new (Object.getPrototypeOf(async () => {}).constructor)(
+    "fetch", "parseConfusables", %%CF_LOAD_JSON%% + "\nreturn prototypes;")(fetch, parseConfusables);
+  const reply = (status, body) => async () => ({ ok: status === 200, status, text: async () => body });
+  assert.strictEqual((await run(reply(200, cfText))).size, 6712);
+  await assert.rejects(run(reply(404, "Not found")), /HTTP 404/);
+  await assert.rejects(run(reply(200, "<!doctype html><html></html>")), /line 1: not/);
+});
+ok("cf: snippets have no invisible or Cyrillic characters", () => {
+  for (const s of %%CF_ALL_JSON%%) {
+    assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+    assert(!/[\u0370-\u04ff]/.test(s));
+  }
+});
+ok("cf: the Unicode version the regex uses", () => assert.strictEqual(process.versions.unicode, "17.0"));
+}
+"""
+for _k in _cf_names:
+    CF_TESTS = CF_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    CF_TESTS = CF_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+CF_TESTS = CF_TESTS.replace("%%CF_TABLE_JSON%%", _json.dumps(_cf_table))
+CF_TESTS = CF_TESTS.replace("%%CF_ALL_JSON%%", _json.dumps([globals()[k] for k in _cf_names]))
+assert "%%" not in CF_TESTS
+out += CF_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

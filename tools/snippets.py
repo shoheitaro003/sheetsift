@@ -1661,3 +1661,113 @@ row 1: no group label covers two columns; is this a one-row header?
 D2: "Cost" has no group label above it
 F2: "Cost" has no group label above it
 '''
+
+# --- blog/find-homoglyph-duplicates-javascript ---
+CF_PROBLEM = r'''const existing = ["bo@example.com", "mia@example.com", "SKU-10"];
+const imported = ["bo@ex\u0430mple.com", "rnia@example.com", "SKU-IO"];
+
+imported.filter((value) => existing.includes(value)); // [] - no match
+'''
+
+CF_PARSE = r'''// Reads Unicode's confusables.txt into a Map from a character to its
+// prototype: the character or short sequence that stands for its lookalikes.
+function parseConfusables(text) {
+  const prototypes = new Map();
+  const toChars = (hex) =>
+    String.fromCodePoint(...hex.split(" ").map((code) => parseInt(code, 16)));
+  text.split(/\r?\n/).forEach((line, i) => {
+    const data = line.split("#")[0].trim();
+    if (data === "") return; // a comment or a blank line
+    const fields = data.split(";").map((field) => field.trim());
+    const valid = fields.length === 3 &&
+      /^[0-9A-F]{4,6}$/.test(fields[0]) &&
+      /^[0-9A-F]{4,6}( [0-9A-F]{4,6})*$/.test(fields[1]);
+    if (!valid) throw new Error(`confusables.txt line ${i + 1}: not an entry`);
+    prototypes.set(toChars(fields[0]), toChars(fields[1]));
+  });
+  if (prototypes.size === 0) throw new Error("confusables.txt: no entries");
+  return prototypes;
+}
+'''
+
+CF_SKELETON = r'''// Zero-width space, soft hyphen and other characters that show nothing.
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
+// The UTS #39 skeleton of left-to-right text. Two values look alike when
+// their skeletons are equal. Compare skeletons; never show or store them.
+function skeleton(value, prototypes) {
+  let result = "";
+  for (const char of value.normalize("NFD")) {
+    if (IGNORABLE.test(char)) continue;
+    result += prototypes.get(char) ?? char;
+  }
+  return result.normalize("NFD");
+}
+'''
+
+CF_FIND = r'''// Finds values that look like another value but are not equal to it.
+// values: one column of the import. known: values you already store.
+// Lowercase both first if the column ignores case.
+function findLookalikes(values, prototypes, known = []) {
+  const clean = (value) => (value == null ? "" : String(value).trim());
+  const groups = new Map(); // skeleton -> Set of the different spellings
+  const add = (value) => {
+    const key = skeleton(value, prototypes);
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key).add(value);
+    return key;
+  };
+  const knownSet = new Set(known.map(clean).filter(Boolean));
+  knownSet.forEach(add);
+  const texts = values.map(clean);
+  const keys = texts.map((text) => (text === "" ? null : add(text)));
+
+  const problems = [];
+  texts.forEach((value, index) => {
+    // Skip empty cells, and values you already store exactly.
+    if (keys[index] === null || knownSet.has(value)) return;
+    const looksLike = [...groups.get(keys[index])]
+      .filter((other) => other !== value);
+    if (looksLike.length === 0) return;
+    const knownMatches = looksLike.filter((other) => knownSet.has(other));
+    const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;
+    problems.push({ index, value, looksLike, suggestion });
+  });
+  return problems;
+}
+'''
+
+CF_LOAD = r'''// Serve your copy of the file with your app, and parse it once.
+const response = await fetch("/data/confusables.txt");
+if (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);
+const prototypes = parseConfusables(await response.text());
+'''
+
+CF_EXAMPLE = r'''// For ASCII columns such as emails and SKUs: shows any other character
+// as its code point, so the user can see which one to retype.
+const hex = (char) =>
+  char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+const visible = (value) =>
+  value.replace(/[^\x20-\x7e]/gu, (char) => `[U+${hex(char)}]`);
+
+// Clean both lists the same way: emails ignore case, so lowercase them.
+const existingEmails = ["bo@example.com", "Mia@example.com"]
+  .map((email) => email.toLowerCase());
+const emails = ["bo@ex\u0430mple.com", "rnia@example.com", "kim@example.com"]
+  .map((email) => email.toLowerCase());
+
+for (const problem of findLookalikes(emails, prototypes, existingEmails)) {
+  const row = problem.index + 2; // header in row 1, no rows skipped
+  const others = problem.looksLike.map(visible).join(", ");
+  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);
+  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);
+}
+// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com
+//   Did you mean bo@example.com?
+// Row 3: rnia@example.com looks like mia@example.com
+//   Did you mean mia@example.com?
+
+findLookalikes(["SKU-10", "SKU-IO", "SKU-11"], prototypes)
+  .map(({ index, looksLike }) => `${index}: ${looksLike.join(", ")}`);
+// [ '0: SKU-IO', '1: SKU-10' ]
+'''
