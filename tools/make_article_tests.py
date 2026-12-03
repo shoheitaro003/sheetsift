@@ -1903,18 +1903,18 @@ CF_TESTS = r"""
 %%CF_PARSE%%
 %%CF_SKELETON%%
 %%CF_FIND%%
-const cfPath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const cfPath = require("path").join(__dirname, "fixtures", "confusables-17.0.0.txt");
 const cfText = require("fs").readFileSync(cfPath, "utf8");
 const prototypes = parseConfusables(cfText);
 const same = (a, b) => skeleton(a, prototypes) === skeleton(b, prototypes);
 const throwsLine = (text, pattern) => assert.throws(() => parseConfusables(text), pattern);
 
 ok("cf: the data file is the version, size and entry count the post names", () => {
-  assert(/^# Date: 2026-08-06/m.test(cfText) && /^# Version: 18\.0\.0$/m.test(cfText));
-  assert.strictEqual(prototypes.size, 6712);
+  assert(/^# Date: 2025-07-22/m.test(cfText) && /^# Version: 17\.0\.0$/m.test(cfText));
+  assert.strictEqual(prototypes.size, 6565);
   const bytes = require("fs").statSync(cfPath).size;
-  assert.strictEqual(Math.round(bytes / 1000), 763);
-  assert.strictEqual(Math.round(require("zlib").gzipSync(require("fs").readFileSync(cfPath), { level: 9 }).length / 1000), 137);
+  assert.strictEqual(Math.round(bytes / 1000), 746);
+  assert.strictEqual(Math.round(require("zlib").gzipSync(require("fs").readFileSync(cfPath), { level: 9 }).length / 1000), 131);
   for (const source of prototypes.keys()) assert.strictEqual([...source].length, 1);
   assert(!cfText.includes("\r") && cfText.charCodeAt(0) !== 0xfeff);
 });
@@ -1964,7 +1964,7 @@ ok("cf: the example prints what its comments say", () => {
   const src = %%CF_EXAMPLE_JSON%%;
   const logs = [];
   const last = new Function("prototypes", "findLookalikes", "console",
-    src.replace(/\nfindLookalikes\(\["SKU-10"/, "\nreturn findLookalikes([\"SKU-10\"")
+    src.replace(/\nfindLookalikes\(skus/, "\nreturn findLookalikes(skus")
   )(prototypes, findLookalikes, { log: (line) => logs.push(line) });
   const expectedLogs = src.split("\n").filter((l) => /^\/\/ (Row | {2}Did)/.test(l)).map((l) => l.slice(3));
   assert.deepStrictEqual(logs, expectedLogs);
@@ -1975,19 +1975,19 @@ ok("cf: the example prints what its comments say", () => {
 ok("cf: findLookalikes suggestions, order, empty cells and numbers", () => {
   // Several known matches: no suggestion; known values come first.
   assert.deepStrictEqual(findLookalikes(["SKU-1O"], prototypes, ["SKU-10", "SKU-IO"]),
-    [{ index: 0, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: null }]);
+    [{ index: 0, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: null, nonAscii: false }]);
   // A value you already store exactly is not reported, even if it has lookalikes.
   assert.deepStrictEqual(findLookalikes(["SKU-10", "SKU-IO"], prototypes, ["SKU-10", "SKU-IO"]), []);
   // Values and known values are trimmed; empty and null known values are ignored.
   assert.deepStrictEqual(findLookalikes([" bo@ex\u0430mple.com "], prototypes, ["bo@example.com ", null, undefined, ""]),
-    [{ index: 0, value: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], suggestion: "bo@example.com" }]);
+    [{ index: 0, value: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], suggestion: "bo@example.com", nonAscii: true }]);
   assert.deepStrictEqual(findLookalikes(["bo@example.com "], prototypes, ["bo@example.com"]), []);
   // Lowercasing first hides I/1 matches: i is not like 1.
   assert.deepStrictEqual(findLookalikes(["sku-io"], prototypes, ["sku-10"]), []);
   assert.strictEqual(findLookalikes(["SKU-IO"], prototypes, ["SKU-10"]).length, 1);
   // A value like a stored value and like another row: the stored one is the suggestion.
   assert.deepStrictEqual(findLookalikes(["SKU-IO", "SKU-1O"], prototypes, ["SKU-10"])[1],
-    { index: 1, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: "SKU-10" });
+    { index: 1, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: "SKU-10", nonAscii: false });
   // Real ASCII addresses collide through m/rn, as the Limits say.
   assert(same("arnie@example.com", "amie@example.com"));
   // NFKC first makes full-width IDs match, as the post says.
@@ -2000,11 +2000,60 @@ ok("cf: findLookalikes suggestions, order, empty cells and numbers", () => {
   assert.deepStrictEqual(findLookalikes(["a@x.io", "a@x.io", "", null, undefined], prototypes, ["a@x.io"]), []);
   // Numbers are compared as text.
   assert.deepStrictEqual(findLookalikes([10, "IO"], prototypes, [10]),
-    [{ index: 1, value: "IO", looksLike: ["10"], suggestion: "10" }]);
+    [{ index: 1, value: "IO", looksLike: ["10"], suggestion: "10", nonAscii: false }]);
   // index is the position in values, so empty cells keep row numbers right.
   assert.strictEqual(findLookalikes(["", "bo@ex\u0430mple.com"], prototypes, ["bo@example.com"])[0].index, 1);
   // Without known values, nothing gets a suggestion.
   assert(findLookalikes(["SKU-10", "SKU-IO"], prototypes).every((p) => p.suggestion === null));
+});
+ok("cf: round-3 cases: invisible-only cells, nonAscii, case, NFKC, punycode, lookups", () => {
+  // A cell of only invisible characters is reported with no candidates.
+  assert.deepStrictEqual(findLookalikes(["\u200b", "a@x.io"], prototypes, ["a@x.io", "\u200d"]),
+    [{ index: 0, value: "\u200b", looksLike: [], suggestion: null, nonAscii: true }]);
+  assert.deepStrictEqual(findLookalikes(["\u200b\u200b", "\u200b"], prototypes).map((p) => p.looksLike), [[], []]);
+  // trim() already removes a BOM and no-break spaces, so those cells count as empty.
+  assert.deepStrictEqual(findLookalikes(["\ufeff", "\u00a0 "], prototypes), []);
+  // nonAscii: invisible characters count, plain ASCII lookalikes do not.
+  assert.strictEqual(findLookalikes(["bo@exa\u200bmple.com"], prototypes, ["bo@example.com"])[0].nonAscii, true);
+  assert.strictEqual(findLookalikes(["rnia@example.com"], prototypes, ["mia@example.com"])[0].nonAscii, false);
+  // Case: lowercase keeps rn/m, uppercase keeps I/1 and O/0.
+  assert(same("rnia", "mia") && !same("RNIA", "MIA"));
+  assert(same("SKU-IO", "SKU-10") && !same("sku-io", "sku-10"));
+  assert(same("BO@EX\u0410MPLE.COM", "BO@EXAMPLE.COM"));
+  // NFKC also changes ligatures and superscripts, so use it only where that is wanted.
+  assert.strictEqual("\ufb01le".normalize("NFKC"), "file");
+  assert.strictEqual("m\u00b2".normalize("NFKC"), "m2");
+  assert.strictEqual("\uff53\uff4b\uff55".normalize("NFKC").toUpperCase(), "SKU");
+  // Domains stored as punycode (xn--) are plain ASCII and do not match.
+  const puny = require("url").domainToASCII("ex\u0430mple.com");
+  assert(puny.startsWith("xn--"));
+  assert.strictEqual(require("url").domainToUnicode(puny), "ex\u0430mple.com");
+  assert.deepStrictEqual(findLookalikes(["bo@" + puny], prototypes, ["bo@example.com"]), []);
+  assert.deepStrictEqual(findLookalikes(["bo+news@example.com", "b.o@example.com"], prototypes, ["bo@example.com"]), []);
+  // Full-width: some characters map, others have no entry (as the post says).
+  assert.strictEqual(prototypes.get("\uff33"), "S");
+  assert.strictEqual(prototypes.get("\uff0d"), "\u30fc");
+  for (const c of ["\uff35", "\uff11", "\uff10"]) assert(!prototypes.has(c));
+  // A tab inside a value makes nonAscii true.
+  assert.strictEqual(findLookalikes(["SKU-1\tO"], prototypes, ["SKU-1\tO", "SKU-10"]).length, 0);
+  assert.strictEqual(findLookalikes(["bo@ex\u0430mple.com\tx"], prototypes, ["bo@example.com\tx"])[0].nonAscii, true);
+  // A stored key built from the raw value misses the match.
+  assert.notStrictEqual(skeleton("Mia@example.com", prototypes), skeleton("rnia@example.com", prototypes));
+  assert.strictEqual(skeleton(" Mia@example.com ".trim().toLowerCase(), prototypes), skeleton("rnia@example.com", prototypes));
+  // Decomposed accents (common in files from macOS) equal the composed stored value.
+  assert.deepStrictEqual(findLookalikes(["Jose\u0301"], prototypes, ["Jos\u00e9"]), []);
+  assert.deepStrictEqual(findLookalikes(["Jos\u00e9", "Jose\u0301"], prototypes), []);
+  // looksLike lists different spellings once, not every row.
+  const many = Array(500).fill("SKU-IO").concat(["SKU-10"]);
+  assert.deepStrictEqual(findLookalikes(many, prototypes)[0].looksLike, ["SKU-10"]);
+  // Passing only the stored values whose skeleton matches gives the same result as passing all.
+  const stored = ["bo@example.com", "mia@example.com", "kim@example.com", "amie@example.com"];
+  const column = ["bo@ex\u0430mple.com", "rnia@example.com", "arnie@example.com", "new@example.com"];
+  const index = new Map();
+  for (const v of stored) { const k = skeleton(v, prototypes); index.set(k, [...(index.get(k) || []), v]); }
+  const candidates = [...new Set(column.flatMap((v) => index.get(skeleton(v, prototypes)) || []))];
+  assert.deepStrictEqual(candidates, ["bo@example.com", "mia@example.com", "amie@example.com"]);
+  assert.deepStrictEqual(findLookalikes(column, prototypes, candidates), findLookalikes(column, prototypes, stored));
 });
 ok("cf: 20,000 rows take well under a second", () => {
   const values = Array.from({ length: 20000 }, (_, i) => `user${i}@example.com`);
@@ -2018,7 +2067,7 @@ ok("cf: the load snippet works and refuses a bad response", async () => {
   const run = (fetch) => new (Object.getPrototypeOf(async () => {}).constructor)(
     "fetch", "parseConfusables", %%CF_LOAD_JSON%% + "\nreturn prototypes;")(fetch, parseConfusables);
   const reply = (status, body) => async () => ({ ok: status === 200, status, text: async () => body });
-  assert.strictEqual((await run(reply(200, cfText))).size, 6712);
+  assert.strictEqual((await run(reply(200, cfText))).size, 6565);
   await assert.rejects(run(reply(404, "Not found")), /HTTP 404/);
   await assert.rejects(run(reply(200, "<!doctype html><html></html>")), /line 1: not/);
 });

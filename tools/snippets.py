@@ -1707,12 +1707,14 @@ function skeleton(value, prototypes) {
 
 CF_FIND = r'''// Finds values that look like another value but are not equal to it.
 // values: one column of the import. known: values you already store.
-// Lowercase both first if the column ignores case.
+// Clean both lists the same way first (see the note on case above).
 function findLookalikes(values, prototypes, known = []) {
-  const clean = (value) => (value == null ? "" : String(value).trim());
+  // NFC: "e" + combining accent and the single character "\u00e9" become equal.
+  const clean = (value) => (value == null ? "" : String(value).normalize("NFC").trim());
   const groups = new Map(); // skeleton -> Set of the different spellings
   const add = (value) => {
     const key = skeleton(value, prototypes);
+    if (key === "") return key; // only invisible characters: no group
     if (!groups.has(key)) groups.set(key, new Set());
     groups.get(key).add(value);
     return key;
@@ -1726,12 +1728,18 @@ function findLookalikes(values, prototypes, known = []) {
   texts.forEach((value, index) => {
     // Skip empty cells, and values you already store exactly.
     if (keys[index] === null || knownSet.has(value)) return;
+    const nonAscii = /[^\x20-\x7e]/.test(value);
+    if (keys[index] === "") {
+      // The cell looks empty but is not: report it with no candidates.
+      problems.push({ index, value, looksLike: [], suggestion: null, nonAscii });
+      return;
+    }
     const looksLike = [...groups.get(keys[index])]
       .filter((other) => other !== value);
     if (looksLike.length === 0) return;
     const knownMatches = looksLike.filter((other) => knownSet.has(other));
     const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;
-    problems.push({ index, value, looksLike, suggestion });
+    problems.push({ index, value, looksLike, suggestion, nonAscii });
   });
   return problems;
 }
@@ -1750,7 +1758,8 @@ const hex = (char) =>
 const visible = (value) =>
   value.replace(/[^\x20-\x7e]/gu, (char) => `[U+${hex(char)}]`);
 
-// Clean both lists the same way: emails ignore case, so lowercase them.
+// Emails ignore case: lowercase both lists. (Uppercase would lose the
+// rn/m match: RN does not look like M.)
 const existingEmails = ["bo@example.com", "Mia@example.com"]
   .map((email) => email.toLowerCase());
 const emails = ["bo@ex\u0430mple.com", "rnia@example.com", "kim@example.com"]
@@ -1767,7 +1776,13 @@ for (const problem of findLookalikes(emails, prototypes, existingEmails)) {
 // Row 3: rnia@example.com looks like mia@example.com
 //   Did you mean mia@example.com?
 
-findLookalikes(["SKU-10", "SKU-IO", "SKU-11"], prototypes)
-  .map(({ index, looksLike }) => `${index}: ${looksLike.join(", ")}`);
-// [ '0: SKU-IO', '1: SKU-10' ]
+// IDs ignore case too, but uppercase them: I looks like 1, i does not.
+// NFKC first turns full-width text into normal letters and digits.
+const toId = (id) => (id == null ? "" : String(id).normalize("NFKC").toUpperCase());
+const skus = ["SKU-10", "sku-io", "\uff33\uff2b\uff35\uff0d\uff11\uff11"].map(toId);
+
+// The full-width SKU-11 becomes SKU-11, which you store: not reported.
+findLookalikes(skus, prototypes, ["SKU-11"].map(toId))
+  .map(({ index, value, looksLike }) => `${index}: ${value} looks like ${looksLike.join(", ")}`);
+// [ '0: SKU-10 looks like SKU-IO', '1: SKU-IO looks like SKU-10' ]
 '''

@@ -1,21 +1,22 @@
 title: Find lookalike duplicates in JavaScript with confusables.txt
 description: An email with a Cyrillic "a", "rnia" for "mia", "SKU-IO" for "SKU-10": tested JavaScript that catches lookalike duplicates with Unicode's confusables.txt.
-date: 2026-12-02
+date: 2026-12-03
 ---
 <p>A customer imports a contact list. One row has <code>bo@exаmple.com</code>, where the <code>a</code> is Cyrillic (U+0430), and another has <code>rnia@example.com</code>, which reads as <code>mia@example.com</code> at a glance. Neither equals an email you already store, so your duplicate check lets both in as new contacts.</p>
-<p>By the end of this post you will have <code>findLookalikes(values, prototypes, known)</code>, which finds values that look like another value but are not equal to it, and suggests the existing value when there is exactly one. It uses <code>confusables.txt</code>, the lookalike data Unicode publishes with its security standard, UTS #39. Every function and result below is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> (the tests named <code>cf:</code>) in Node 22 against version 18.0.0 of the file.</p>
+<p>By the end of this post you will have <code>findLookalikes(values, prototypes, known)</code>, which finds values that look like another value but are not equal to it, and suggests the existing value when there is exactly one. It uses <code>confusables.txt</code>, the lookalike data Unicode publishes with its security standard, UTS #39. Every function and result below is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> (the tests named <code>cf:</code>) in Node 22 against version 17.0.0 of the file.</p>
 
 <h2>Why an equality check misses them</h2>
 {{code:CF_PROBLEM}}
 <p>Each pair is a different string, so equality, lowercasing and Unicode normalization all keep them apart. Our <a href="../detect-lookalike-cyrillic-greek-letters-javascript/">post on lookalike letters</a> flags values that mix Cyrillic and Latin letters, but it cannot say which value the user meant, and <code>rnia</code> and <code>SKU-IO</code> are plain ASCII. For both you need to know which characters look alike.</p>
 
 <h2>Step 1: load confusables.txt</h2>
-<p>Each line of <code>confusables.txt</code> maps one character to its <em>prototype</em>: the character, or short sequence, that stands for everything that looks like it. For example, <code>0430 ; 0061 ; MA</code> maps the Cyrillic <code>а</code> to the Latin <code>a</code>, and <code>006D ; 0072 006E ; MA</code> maps <code>m</code> to <code>rn</code>. UTS #39 defines the fields: "Field 1 is the source, Field 2 is the target", the third always holds "MA", and everything after <code>#</code> is a comment (<a href="https://www.unicode.org/reports/tr39/tr39-31.html">UTS #39, revision 31, section 4</a>, dated 2025-08-12, read 2026-12-02).</p>
+<p>Each line of <code>confusables.txt</code> maps one character to its <em>prototype</em>: the character, or short sequence, that stands for everything that looks like it. For example, <code>0430 ; 0061 ; MA</code> maps the Cyrillic <code>а</code> to the Latin <code>a</code>, and <code>006D ; 0072 006E ; MA</code> maps <code>m</code> to <code>rn</code>. UTS #39 defines the fields: "Field 1 is the source, Field 2 is the target", the third always holds "MA", and everything after <code>#</code> is a comment (<a href="https://www.unicode.org/reports/tr39/tr39-32.html">UTS #39, revision 32, section 4</a>, the approved version for Unicode 17.0, dated 2025-09-04, read 2026-12-03).</p>
 {{code:CF_PARSE}}
 <p>The function throws on any line that is not in that form, such as the first line of an HTML error page served from a wrong URL. A table that loaded empty or half-read would let every value pass without a word.</p>
-<p>Since Unicode 17, UTS #39 publishes the data files with each Unicode version, such as <code>www.unicode.org/Public/17.0.0/security/</code>, and keeps the newest in <code>www.unicode.org/Public/security/latest</code> (<a href="https://www.unicode.org/reports/tr39/tr39-31.html">revision 31, section 7</a>). We took our copy of version 18.0.0 (dated 2026-08-06, 6,712 entries, 763&nbsp;KB, 137&nbsp;KB with gzip) from Unicode's <a href="https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/security/18.0.0/confusables.txt">unicodetools repository on GitHub</a>. Serve it with your app rather than from unicode.org, and keep its header, which names the license. In the browser, inside an ES module or an async function:</p>
+<p>On www.unicode.org, revision 32 points to the data files for its version in <code>/Public/17.0.0/security/</code> and to the latest approved ones in <code>/Public/security/latest</code> (<a href="https://www.unicode.org/reports/tr39/tr39-32.html">section 7</a>). We test with version 17.0.0, the version revision 32 describes (dated 2025-07-22, 6,565 entries, 746&nbsp;KB, 131&nbsp;KB with gzip), taken from the same file in Unicode's <a href="https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/security/17.0.0/confusables.txt">unicodetools repository on GitHub</a>. Serve it with your app rather than from unicode.org, and keep its header, which names the license. In the browser, inside an ES module or an async function:</p>
 {{code:CF_LOAD}}
-<p>In Node, pass <code>fs.readFileSync(path, "utf8")</code> to <code>parseConfusables</code>; that is what our tests do. Run the check where you have the stored values: in the browser if you already send them there, loading the file only when an import starts; otherwise on the server, so neither the file nor your customer list goes to the client.</p>
+<p>In Node, pass <code>fs.readFileSync(path, "utf8")</code> to <code>parseConfusables</code>; that is what our tests do. Run the check where the stored values already are. That is usually the server, so neither the file nor your customer list goes to the client. If you do run it in the browser, load the file only when an import starts.</p>
+<p>We write these functions out rather than use a package so you can pin the data file and see each step. If you use a package instead, check which version of <code>confusables.txt</code> it ships and whether it applies the right-to-left step described in Limits.</p>
 
 <h2>Step 2: compare skeletons, not values</h2>
 <p>UTS #39 calls two strings confusable when their <em>skeletons</em> are equal. To build a skeleton, it converts the text to NFD (accents split from their letters), removes default-ignorable characters such as the zero-width space, replaces each character with its prototype, and applies NFD again (section 4).</p>
@@ -40,34 +41,57 @@ date: 2026-12-02
 </tbody>
 </table>
 </div>
-<p>Full-width text is not fully covered by the data, so apply NFKC first to columns where full-width and normal characters mean the same, such as IDs: <code>value.normalize("NFKC")</code> turns <code>ＳＫＵ－１０</code> into <code>SKU-10</code>. The last two rows are on purpose: an accent is a real difference, and case is yours to decide. Lowercase a column first only if you compare it without case, as the example below does for emails. Lowercasing hides some matches: <code>I</code> looks like <code>1</code>, but <code>i</code> does not, so <code>sku-io</code> and <code>sku-10</code> are not found.</p>
+<p>The last three rows need a decision from you, made per column before the check:</p>
+<ul>
+<li><strong>Full-width text.</strong> The data maps some full-width characters but not others: in version 17.0.0, <code>Ｓ</code> maps to <code>S</code>, but <code>Ｕ</code>, <code>１</code> and <code>０</code> have no entry, and the full-width hyphen maps to the Katakana long vowel mark. For columns where full-width and normal characters mean the same, such as IDs, apply <code>value.normalize("NFKC")</code> first: it turns <code>ＳＫＵ－１０</code> into <code>SKU-10</code>. NFKC changes more than width (the ligature <code>ﬁ</code> becomes <code>fi</code>, <code>m²</code> becomes <code>m2</code>), so do not apply it to names or free text.</li>
+<li><strong>Accents.</strong> <code>José</code> and <code>Jose</code> are different values, and the check keeps them apart on purpose.</li>
+<li><strong>Case.</strong> Skeletons are case-sensitive. If a column ignores case, convert both lists to one case, and pick the one that keeps the matches you care about. Lowercase keeps <code>rn</code> and <code>m</code> (<code>RN</code> does not look like <code>M</code>), so use it for emails. Uppercase keeps <code>I</code> and <code>1</code>, <code>O</code> and <code>0</code> (<code>i</code> does not look like <code>1</code>), so use it for IDs.</li>
+</ul>
 
 <h2>Step 3: find the lookalikes</h2>
 <p><code>findLookalikes</code> trims the column's values and the <code>known</code> values you pass, and groups them by skeleton. A value is reported when its group holds a different spelling. Exact duplicates and values you already store exactly are not reported: your normal duplicate check handles those.</p>
 {{code:CF_FIND}}
-<p>Each problem has the row's <code>index</code> in <code>values</code>, the <code>value</code>, the spellings it <code>looksLike</code> (known values first, then the file's own values in file order), and a <code>suggestion</code>. The suggestion is set only when exactly one known value matches, because with two candidates the code cannot tell which one the user meant. A stored value wins over a lookalike in another row of the file. Numbers are compared as text, so a numeric SKU cell from SheetJS works too. Empty cells are skipped. Clean <code>known</code> the same way as the column (lowercase both, or neither); the suggestion is the cleaned value, so look up your record by it. The example's row numbers assume the header is row 1 and no rows were skipped; if your reader skips blank rows, keep each row's own number and map <code>index</code> back to it.</p>
-<p>Here it is on an email column and a SKU column:</p>
+<p>Each problem has these fields:</p>
+<ul>
+<li><code>index</code>: the position in <code>values</code>. Empty cells keep their place, so you can map it back to a row number.</li>
+<li><code>value</code>: the trimmed cell text.</li>
+<li><code>looksLike</code>: the other spellings with the same skeleton, each listed once: known values first, then the file's own values in file order.</li>
+<li><code>suggestion</code>: set only when exactly one known value matches. With two candidates the code cannot tell which one the user meant. If a value matches one stored value and also other rows of the file, the stored value is still suggested.</li>
+<li><code>nonAscii</code>: <code>true</code> when the value has a character outside printable ASCII, including an invisible one. A tab or line break inside the value counts too. The table after the example uses it.</li>
+</ul>
+<p>Two cases are worth knowing:</p>
+<ul>
+<li>A cell that holds only invisible characters, such as a lone zero-width space, has an empty skeleton. It looks empty but is not, so it is reported with an empty <code>looksLike</code>; treat it as a blank required field. Spaces, no-break spaces and a BOM are removed by <code>trim()</code>, so those cells are skipped as empty.</li>
+<li>Numbers are compared as text, so a numeric SKU cell from SheetJS works too. The suggestion is the cleaned value (trimmed and, if you did, case-converted), so look up your record by it.</li>
+</ul>
+<p>Here it is on an email column and a SKU column. The row numbers assume the header is row 1 and no rows were skipped.</p>
 {{code:CF_EXAMPLE}}
 <p>What to do with each kind of match:</p>
 <div class="table">
 <table>
 <thead><tr><th>Match</th><th>Example</th><th>What we would do</th></tr></thead>
 <tbody>
-<tr><td>Looks like exactly one value you store, and has characters outside ASCII or invisible ones</td><td><code>bo@exаmple.com</code></td><td>Stop the row and offer the suggestion.</td></tr>
-<tr><td>Looks like exactly one value you store, and is plain ASCII</td><td><code>rnia@example.com</code></td><td>Warn, offer the suggestion, and let the user keep the value. Real names collide too (see Limits).</td></tr>
+<tr><td>Looks like exactly one value you store, and <code>nonAscii</code> is true</td><td><code>bo@exаmple.com</code></td><td>Stop the row and offer the suggestion.</td></tr>
+<tr><td>Looks like exactly one value you store, and <code>nonAscii</code> is false</td><td><code>rnia@example.com</code></td><td>Warn, offer the suggestion, and let the user keep the value. Real names collide too (see Limits).</td></tr>
 <tr><td>Looks like several values you store</td><td><code>SKU-1O</code> (letter O) when you store <code>SKU-10</code> and <code>SKU-IO</code></td><td>Stop the row and list the candidates. There is no suggestion.</td></tr>
-<tr><td>Looks like another row in the same file</td><td><code>SKU-10</code> and <code>SKU-IO</code></td><td>Warn and let the user confirm. Some ID schemes really use both.</td></tr>
+<tr><td>Looks like another row in the same file</td><td><code>SKU-10</code> and <code>SKU-IO</code></td><td>Warn and let the user confirm. Your ID scheme may use both on purpose.</td></tr>
+<tr><td>Holds only invisible characters</td><td>a lone <code>\u200b</code></td><td>Treat it as an empty cell: stop the row if the field is required.</td></tr>
 </tbody>
 </table>
 </div>
 
+<h2>When you store many values</h2>
+<p>Passing every stored email as <code>known</code> on each import does not scale to large tables. Instead, store each value's skeleton in an indexed column next to the value, computed with the same version of <code>confusables.txt</code>. For an import, compute the skeletons of the column, select the stored values whose skeleton is one of them, and pass only those as <code>known</code>. Build the stored key from the cleaned value, exactly as you clean the column: for emails, <code>skeleton(email.trim().toLowerCase(), prototypes)</code>. A key built from the raw value misses matches without any error. The result is the same as passing every stored value, because values with other skeletons can never match; our tests check this. The skeleton column is still only a key: never show it.</p>
+
 <h2>Limits</h2>
 <ul>
 <li><strong>Right-to-left text.</strong> The full UTS #39 skeleton first puts the text in display order with the Unicode Bidirectional Algorithm and swaps mirrored characters such as brackets. <code>skeleton</code> skips that step. For text written only left to right, such as Latin, Cyrillic or Japanese, the display order is the stored order, so nothing changes. For Arabic or Hebrew values, use a library that implements the full algorithm.</li>
-<li><strong>The data changes.</strong> UTS #39 says "The data may change between versions". Pin the file you test with, and if you store skeletons in a database column to search large tables, rebuild them when you update the file.</li>
+<li><strong>The data changes.</strong> UTS #39 says "The data may change between versions". Pin the file you test with, and rebuild any stored skeletons when you update it.</li>
 <li><strong>Same-looking characters in real data.</strong> <code>1</code>, <code>l</code> and <code>I</code> share a prototype, and so do <code>0</code> and <code>O</code>. Because <code>m</code> maps to <code>rn</code>, the real and different addresses <code>arnie@example.com</code> and <code>amie@example.com</code> match too. In Japanese, the long vowel mark <code>ー</code> and the kanji <code>一</code> do too. If a column uses such pairs on purpose, make its matches warnings.</li>
 <li><strong>Typos.</strong> <code>bo@exmaple.com</code> does not look like <code>bo@example.com</code> character by character, so this does not find it. That needs fuzzy matching such as edit distance.</li>
-<li><strong>Large groups.</strong> Each problem lists its whole group in <code>looksLike</code>. If thousands of rows share one skeleton, cap the list before you show it.</li>
+<li><strong>Large groups.</strong> <code>looksLike</code> lists each different spelling once, not every row, so 500 rows of <code>SKU-IO</code> add one entry. If a column has hundreds of different spellings with one skeleton, cap the list before you show it.</li>
+<li><strong>Email aliases.</strong> A <code>+tag</code> or extra dots in the local part change the spelling, not only the look, so this check does not match <code>bo+news@example.com</code> or <code>b.o@example.com</code> to <code>bo@example.com</code>. Handle aliases separately if your product treats them as one person.</li>
+<li><strong>Punycode domains.</strong> A domain stored in its ASCII <code>xn--</code> form is compared as that ASCII text, so it does not match the lookalike it encodes. Convert such domains to Unicode first (in Node, <code>url.domainToUnicode</code>); this post does not cover that.</li>
 <li><strong>Not a security boundary.</strong> This catches mistakes and copied lookalikes in imported data. It does not make an untrusted value safe to show or to use as a login.</li>
 </ul>
 

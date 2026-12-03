@@ -3111,12 +3111,14 @@ function skeleton(value, prototypes) {
 
 // Finds values that look like another value but are not equal to it.
 // values: one column of the import. known: values you already store.
-// Lowercase both first if the column ignores case.
+// Clean both lists the same way first (see the note on case above).
 function findLookalikes(values, prototypes, known = []) {
-  const clean = (value) => (value == null ? "" : String(value).trim());
+  // NFC: "e" + combining accent and the single character "\u00e9" become equal.
+  const clean = (value) => (value == null ? "" : String(value).normalize("NFC").trim());
   const groups = new Map(); // skeleton -> Set of the different spellings
   const add = (value) => {
     const key = skeleton(value, prototypes);
+    if (key === "") return key; // only invisible characters: no group
     if (!groups.has(key)) groups.set(key, new Set());
     groups.get(key).add(value);
     return key;
@@ -3130,28 +3132,34 @@ function findLookalikes(values, prototypes, known = []) {
   texts.forEach((value, index) => {
     // Skip empty cells, and values you already store exactly.
     if (keys[index] === null || knownSet.has(value)) return;
+    const nonAscii = /[^\x20-\x7e]/.test(value);
+    if (keys[index] === "") {
+      // The cell looks empty but is not: report it with no candidates.
+      problems.push({ index, value, looksLike: [], suggestion: null, nonAscii });
+      return;
+    }
     const looksLike = [...groups.get(keys[index])]
       .filter((other) => other !== value);
     if (looksLike.length === 0) return;
     const knownMatches = looksLike.filter((other) => knownSet.has(other));
     const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;
-    problems.push({ index, value, looksLike, suggestion });
+    problems.push({ index, value, looksLike, suggestion, nonAscii });
   });
   return problems;
 }
 
-const cfPath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const cfPath = require("path").join(__dirname, "fixtures", "confusables-17.0.0.txt");
 const cfText = require("fs").readFileSync(cfPath, "utf8");
 const prototypes = parseConfusables(cfText);
 const same = (a, b) => skeleton(a, prototypes) === skeleton(b, prototypes);
 const throwsLine = (text, pattern) => assert.throws(() => parseConfusables(text), pattern);
 
 ok("cf: the data file is the version, size and entry count the post names", () => {
-  assert(/^# Date: 2026-08-06/m.test(cfText) && /^# Version: 18\.0\.0$/m.test(cfText));
-  assert.strictEqual(prototypes.size, 6712);
+  assert(/^# Date: 2025-07-22/m.test(cfText) && /^# Version: 17\.0\.0$/m.test(cfText));
+  assert.strictEqual(prototypes.size, 6565);
   const bytes = require("fs").statSync(cfPath).size;
-  assert.strictEqual(Math.round(bytes / 1000), 763);
-  assert.strictEqual(Math.round(require("zlib").gzipSync(require("fs").readFileSync(cfPath), { level: 9 }).length / 1000), 137);
+  assert.strictEqual(Math.round(bytes / 1000), 746);
+  assert.strictEqual(Math.round(require("zlib").gzipSync(require("fs").readFileSync(cfPath), { level: 9 }).length / 1000), 131);
   for (const source of prototypes.keys()) assert.strictEqual([...source].length, 1);
   assert(!cfText.includes("\r") && cfText.charCodeAt(0) !== 0xfeff);
 });
@@ -3198,10 +3206,10 @@ ok("cf: the problem lines give what the comment says", () => {
   assert(src.includes("// [] - no match"));
 });
 ok("cf: the example prints what its comments say", () => {
-  const src = "// For ASCII columns such as emails and SKUs: shows any other character\n// as its code point, so the user can see which one to retype.\nconst hex = (char) =>\n  char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\nconst visible = (value) =>\n  value.replace(/[^\\x20-\\x7e]/gu, (char) => `[U+${hex(char)}]`);\n\n// Clean both lists the same way: emails ignore case, so lowercase them.\nconst existingEmails = [\"bo@example.com\", \"Mia@example.com\"]\n  .map((email) => email.toLowerCase());\nconst emails = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"kim@example.com\"]\n  .map((email) => email.toLowerCase());\n\nfor (const problem of findLookalikes(emails, prototypes, existingEmails)) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const others = problem.looksLike.map(visible).join(\", \");\n  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);\n  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);\n}\n// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com\n//   Did you mean bo@example.com?\n// Row 3: rnia@example.com looks like mia@example.com\n//   Did you mean mia@example.com?\n\nfindLookalikes([\"SKU-10\", \"SKU-IO\", \"SKU-11\"], prototypes)\n  .map(({ index, looksLike }) => `${index}: ${looksLike.join(\", \")}`);\n// [ '0: SKU-IO', '1: SKU-10' ]\n";
+  const src = "// For ASCII columns such as emails and SKUs: shows any other character\n// as its code point, so the user can see which one to retype.\nconst hex = (char) =>\n  char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\nconst visible = (value) =>\n  value.replace(/[^\\x20-\\x7e]/gu, (char) => `[U+${hex(char)}]`);\n\n// Emails ignore case: lowercase both lists. (Uppercase would lose the\n// rn/m match: RN does not look like M.)\nconst existingEmails = [\"bo@example.com\", \"Mia@example.com\"]\n  .map((email) => email.toLowerCase());\nconst emails = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"kim@example.com\"]\n  .map((email) => email.toLowerCase());\n\nfor (const problem of findLookalikes(emails, prototypes, existingEmails)) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const others = problem.looksLike.map(visible).join(\", \");\n  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);\n  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);\n}\n// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com\n//   Did you mean bo@example.com?\n// Row 3: rnia@example.com looks like mia@example.com\n//   Did you mean mia@example.com?\n\n// IDs ignore case too, but uppercase them: I looks like 1, i does not.\n// NFKC first turns full-width text into normal letters and digits.\nconst toId = (id) => (id == null ? \"\" : String(id).normalize(\"NFKC\").toUpperCase());\nconst skus = [\"SKU-10\", \"sku-io\", \"\\uff33\\uff2b\\uff35\\uff0d\\uff11\\uff11\"].map(toId);\n\n// The full-width SKU-11 becomes SKU-11, which you store: not reported.\nfindLookalikes(skus, prototypes, [\"SKU-11\"].map(toId))\n  .map(({ index, value, looksLike }) => `${index}: ${value} looks like ${looksLike.join(\", \")}`);\n// [ '0: SKU-10 looks like SKU-IO', '1: SKU-IO looks like SKU-10' ]\n";
   const logs = [];
   const last = new Function("prototypes", "findLookalikes", "console",
-    src.replace(/\nfindLookalikes\(\["SKU-10"/, "\nreturn findLookalikes([\"SKU-10\"")
+    src.replace(/\nfindLookalikes\(skus/, "\nreturn findLookalikes(skus")
   )(prototypes, findLookalikes, { log: (line) => logs.push(line) });
   const expectedLogs = src.split("\n").filter((l) => /^\/\/ (Row | {2}Did)/.test(l)).map((l) => l.slice(3));
   assert.deepStrictEqual(logs, expectedLogs);
@@ -3212,19 +3220,19 @@ ok("cf: the example prints what its comments say", () => {
 ok("cf: findLookalikes suggestions, order, empty cells and numbers", () => {
   // Several known matches: no suggestion; known values come first.
   assert.deepStrictEqual(findLookalikes(["SKU-1O"], prototypes, ["SKU-10", "SKU-IO"]),
-    [{ index: 0, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: null }]);
+    [{ index: 0, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: null, nonAscii: false }]);
   // A value you already store exactly is not reported, even if it has lookalikes.
   assert.deepStrictEqual(findLookalikes(["SKU-10", "SKU-IO"], prototypes, ["SKU-10", "SKU-IO"]), []);
   // Values and known values are trimmed; empty and null known values are ignored.
   assert.deepStrictEqual(findLookalikes([" bo@ex\u0430mple.com "], prototypes, ["bo@example.com ", null, undefined, ""]),
-    [{ index: 0, value: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], suggestion: "bo@example.com" }]);
+    [{ index: 0, value: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], suggestion: "bo@example.com", nonAscii: true }]);
   assert.deepStrictEqual(findLookalikes(["bo@example.com "], prototypes, ["bo@example.com"]), []);
   // Lowercasing first hides I/1 matches: i is not like 1.
   assert.deepStrictEqual(findLookalikes(["sku-io"], prototypes, ["sku-10"]), []);
   assert.strictEqual(findLookalikes(["SKU-IO"], prototypes, ["SKU-10"]).length, 1);
   // A value like a stored value and like another row: the stored one is the suggestion.
   assert.deepStrictEqual(findLookalikes(["SKU-IO", "SKU-1O"], prototypes, ["SKU-10"])[1],
-    { index: 1, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: "SKU-10" });
+    { index: 1, value: "SKU-1O", looksLike: ["SKU-10", "SKU-IO"], suggestion: "SKU-10", nonAscii: false });
   // Real ASCII addresses collide through m/rn, as the Limits say.
   assert(same("arnie@example.com", "amie@example.com"));
   // NFKC first makes full-width IDs match, as the post says.
@@ -3237,11 +3245,60 @@ ok("cf: findLookalikes suggestions, order, empty cells and numbers", () => {
   assert.deepStrictEqual(findLookalikes(["a@x.io", "a@x.io", "", null, undefined], prototypes, ["a@x.io"]), []);
   // Numbers are compared as text.
   assert.deepStrictEqual(findLookalikes([10, "IO"], prototypes, [10]),
-    [{ index: 1, value: "IO", looksLike: ["10"], suggestion: "10" }]);
+    [{ index: 1, value: "IO", looksLike: ["10"], suggestion: "10", nonAscii: false }]);
   // index is the position in values, so empty cells keep row numbers right.
   assert.strictEqual(findLookalikes(["", "bo@ex\u0430mple.com"], prototypes, ["bo@example.com"])[0].index, 1);
   // Without known values, nothing gets a suggestion.
   assert(findLookalikes(["SKU-10", "SKU-IO"], prototypes).every((p) => p.suggestion === null));
+});
+ok("cf: round-3 cases: invisible-only cells, nonAscii, case, NFKC, punycode, lookups", () => {
+  // A cell of only invisible characters is reported with no candidates.
+  assert.deepStrictEqual(findLookalikes(["\u200b", "a@x.io"], prototypes, ["a@x.io", "\u200d"]),
+    [{ index: 0, value: "\u200b", looksLike: [], suggestion: null, nonAscii: true }]);
+  assert.deepStrictEqual(findLookalikes(["\u200b\u200b", "\u200b"], prototypes).map((p) => p.looksLike), [[], []]);
+  // trim() already removes a BOM and no-break spaces, so those cells count as empty.
+  assert.deepStrictEqual(findLookalikes(["\ufeff", "\u00a0 "], prototypes), []);
+  // nonAscii: invisible characters count, plain ASCII lookalikes do not.
+  assert.strictEqual(findLookalikes(["bo@exa\u200bmple.com"], prototypes, ["bo@example.com"])[0].nonAscii, true);
+  assert.strictEqual(findLookalikes(["rnia@example.com"], prototypes, ["mia@example.com"])[0].nonAscii, false);
+  // Case: lowercase keeps rn/m, uppercase keeps I/1 and O/0.
+  assert(same("rnia", "mia") && !same("RNIA", "MIA"));
+  assert(same("SKU-IO", "SKU-10") && !same("sku-io", "sku-10"));
+  assert(same("BO@EX\u0410MPLE.COM", "BO@EXAMPLE.COM"));
+  // NFKC also changes ligatures and superscripts, so use it only where that is wanted.
+  assert.strictEqual("\ufb01le".normalize("NFKC"), "file");
+  assert.strictEqual("m\u00b2".normalize("NFKC"), "m2");
+  assert.strictEqual("\uff53\uff4b\uff55".normalize("NFKC").toUpperCase(), "SKU");
+  // Domains stored as punycode (xn--) are plain ASCII and do not match.
+  const puny = require("url").domainToASCII("ex\u0430mple.com");
+  assert(puny.startsWith("xn--"));
+  assert.strictEqual(require("url").domainToUnicode(puny), "ex\u0430mple.com");
+  assert.deepStrictEqual(findLookalikes(["bo@" + puny], prototypes, ["bo@example.com"]), []);
+  assert.deepStrictEqual(findLookalikes(["bo+news@example.com", "b.o@example.com"], prototypes, ["bo@example.com"]), []);
+  // Full-width: some characters map, others have no entry (as the post says).
+  assert.strictEqual(prototypes.get("\uff33"), "S");
+  assert.strictEqual(prototypes.get("\uff0d"), "\u30fc");
+  for (const c of ["\uff35", "\uff11", "\uff10"]) assert(!prototypes.has(c));
+  // A tab inside a value makes nonAscii true.
+  assert.strictEqual(findLookalikes(["SKU-1\tO"], prototypes, ["SKU-1\tO", "SKU-10"]).length, 0);
+  assert.strictEqual(findLookalikes(["bo@ex\u0430mple.com\tx"], prototypes, ["bo@example.com\tx"])[0].nonAscii, true);
+  // A stored key built from the raw value misses the match.
+  assert.notStrictEqual(skeleton("Mia@example.com", prototypes), skeleton("rnia@example.com", prototypes));
+  assert.strictEqual(skeleton(" Mia@example.com ".trim().toLowerCase(), prototypes), skeleton("rnia@example.com", prototypes));
+  // Decomposed accents (common in files from macOS) equal the composed stored value.
+  assert.deepStrictEqual(findLookalikes(["Jose\u0301"], prototypes, ["Jos\u00e9"]), []);
+  assert.deepStrictEqual(findLookalikes(["Jos\u00e9", "Jose\u0301"], prototypes), []);
+  // looksLike lists different spellings once, not every row.
+  const many = Array(500).fill("SKU-IO").concat(["SKU-10"]);
+  assert.deepStrictEqual(findLookalikes(many, prototypes)[0].looksLike, ["SKU-10"]);
+  // Passing only the stored values whose skeleton matches gives the same result as passing all.
+  const stored = ["bo@example.com", "mia@example.com", "kim@example.com", "amie@example.com"];
+  const column = ["bo@ex\u0430mple.com", "rnia@example.com", "arnie@example.com", "new@example.com"];
+  const index = new Map();
+  for (const v of stored) { const k = skeleton(v, prototypes); index.set(k, [...(index.get(k) || []), v]); }
+  const candidates = [...new Set(column.flatMap((v) => index.get(skeleton(v, prototypes)) || []))];
+  assert.deepStrictEqual(candidates, ["bo@example.com", "mia@example.com", "amie@example.com"]);
+  assert.deepStrictEqual(findLookalikes(column, prototypes, candidates), findLookalikes(column, prototypes, stored));
 });
 ok("cf: 20,000 rows take well under a second", () => {
   const values = Array.from({ length: 20000 }, (_, i) => `user${i}@example.com`);
@@ -3255,12 +3312,12 @@ ok("cf: the load snippet works and refuses a bad response", async () => {
   const run = (fetch) => new (Object.getPrototypeOf(async () => {}).constructor)(
     "fetch", "parseConfusables", "// Serve your copy of the file with your app, and parse it once.\nconst response = await fetch(\"/data/confusables.txt\");\nif (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);\nconst prototypes = parseConfusables(await response.text());\n" + "\nreturn prototypes;")(fetch, parseConfusables);
   const reply = (status, body) => async () => ({ ok: status === 200, status, text: async () => body });
-  assert.strictEqual((await run(reply(200, cfText))).size, 6712);
+  assert.strictEqual((await run(reply(200, cfText))).size, 6565);
   await assert.rejects(run(reply(404, "Not found")), /HTTP 404/);
   await assert.rejects(run(reply(200, "<!doctype html><html></html>")), /line 1: not/);
 });
 ok("cf: snippets have no invisible or Cyrillic characters", () => {
-  for (const s of ["const existing = [\"bo@example.com\", \"mia@example.com\", \"SKU-10\"];\nconst imported = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"SKU-IO\"];\n\nimported.filter((value) => existing.includes(value)); // [] - no match\n", "// Reads Unicode's confusables.txt into a Map from a character to its\n// prototype: the character or short sequence that stands for its lookalikes.\nfunction parseConfusables(text) {\n  const prototypes = new Map();\n  const toChars = (hex) =>\n    String.fromCodePoint(...hex.split(\" \").map((code) => parseInt(code, 16)));\n  text.split(/\\r?\\n/).forEach((line, i) => {\n    const data = line.split(\"#\")[0].trim();\n    if (data === \"\") return; // a comment or a blank line\n    const fields = data.split(\";\").map((field) => field.trim());\n    const valid = fields.length === 3 &&\n      /^[0-9A-F]{4,6}$/.test(fields[0]) &&\n      /^[0-9A-F]{4,6}( [0-9A-F]{4,6})*$/.test(fields[1]);\n    if (!valid) throw new Error(`confusables.txt line ${i + 1}: not an entry`);\n    prototypes.set(toChars(fields[0]), toChars(fields[1]));\n  });\n  if (prototypes.size === 0) throw new Error(\"confusables.txt: no entries\");\n  return prototypes;\n}\n", "// Zero-width space, soft hyphen and other characters that show nothing.\nconst IGNORABLE = /\\p{Default_Ignorable_Code_Point}/u;\n\n// The UTS #39 skeleton of left-to-right text. Two values look alike when\n// their skeletons are equal. Compare skeletons; never show or store them.\nfunction skeleton(value, prototypes) {\n  let result = \"\";\n  for (const char of value.normalize(\"NFD\")) {\n    if (IGNORABLE.test(char)) continue;\n    result += prototypes.get(char) ?? char;\n  }\n  return result.normalize(\"NFD\");\n}\n", "// Finds values that look like another value but are not equal to it.\n// values: one column of the import. known: values you already store.\n// Lowercase both first if the column ignores case.\nfunction findLookalikes(values, prototypes, known = []) {\n  const clean = (value) => (value == null ? \"\" : String(value).trim());\n  const groups = new Map(); // skeleton -> Set of the different spellings\n  const add = (value) => {\n    const key = skeleton(value, prototypes);\n    if (!groups.has(key)) groups.set(key, new Set());\n    groups.get(key).add(value);\n    return key;\n  };\n  const knownSet = new Set(known.map(clean).filter(Boolean));\n  knownSet.forEach(add);\n  const texts = values.map(clean);\n  const keys = texts.map((text) => (text === \"\" ? null : add(text)));\n\n  const problems = [];\n  texts.forEach((value, index) => {\n    // Skip empty cells, and values you already store exactly.\n    if (keys[index] === null || knownSet.has(value)) return;\n    const looksLike = [...groups.get(keys[index])]\n      .filter((other) => other !== value);\n    if (looksLike.length === 0) return;\n    const knownMatches = looksLike.filter((other) => knownSet.has(other));\n    const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;\n    problems.push({ index, value, looksLike, suggestion });\n  });\n  return problems;\n}\n", "// Serve your copy of the file with your app, and parse it once.\nconst response = await fetch(\"/data/confusables.txt\");\nif (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);\nconst prototypes = parseConfusables(await response.text());\n", "// For ASCII columns such as emails and SKUs: shows any other character\n// as its code point, so the user can see which one to retype.\nconst hex = (char) =>\n  char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\nconst visible = (value) =>\n  value.replace(/[^\\x20-\\x7e]/gu, (char) => `[U+${hex(char)}]`);\n\n// Clean both lists the same way: emails ignore case, so lowercase them.\nconst existingEmails = [\"bo@example.com\", \"Mia@example.com\"]\n  .map((email) => email.toLowerCase());\nconst emails = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"kim@example.com\"]\n  .map((email) => email.toLowerCase());\n\nfor (const problem of findLookalikes(emails, prototypes, existingEmails)) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const others = problem.looksLike.map(visible).join(\", \");\n  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);\n  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);\n}\n// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com\n//   Did you mean bo@example.com?\n// Row 3: rnia@example.com looks like mia@example.com\n//   Did you mean mia@example.com?\n\nfindLookalikes([\"SKU-10\", \"SKU-IO\", \"SKU-11\"], prototypes)\n  .map(({ index, looksLike }) => `${index}: ${looksLike.join(\", \")}`);\n// [ '0: SKU-IO', '1: SKU-10' ]\n"]) {
+  for (const s of ["const existing = [\"bo@example.com\", \"mia@example.com\", \"SKU-10\"];\nconst imported = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"SKU-IO\"];\n\nimported.filter((value) => existing.includes(value)); // [] - no match\n", "// Reads Unicode's confusables.txt into a Map from a character to its\n// prototype: the character or short sequence that stands for its lookalikes.\nfunction parseConfusables(text) {\n  const prototypes = new Map();\n  const toChars = (hex) =>\n    String.fromCodePoint(...hex.split(\" \").map((code) => parseInt(code, 16)));\n  text.split(/\\r?\\n/).forEach((line, i) => {\n    const data = line.split(\"#\")[0].trim();\n    if (data === \"\") return; // a comment or a blank line\n    const fields = data.split(\";\").map((field) => field.trim());\n    const valid = fields.length === 3 &&\n      /^[0-9A-F]{4,6}$/.test(fields[0]) &&\n      /^[0-9A-F]{4,6}( [0-9A-F]{4,6})*$/.test(fields[1]);\n    if (!valid) throw new Error(`confusables.txt line ${i + 1}: not an entry`);\n    prototypes.set(toChars(fields[0]), toChars(fields[1]));\n  });\n  if (prototypes.size === 0) throw new Error(\"confusables.txt: no entries\");\n  return prototypes;\n}\n", "// Zero-width space, soft hyphen and other characters that show nothing.\nconst IGNORABLE = /\\p{Default_Ignorable_Code_Point}/u;\n\n// The UTS #39 skeleton of left-to-right text. Two values look alike when\n// their skeletons are equal. Compare skeletons; never show or store them.\nfunction skeleton(value, prototypes) {\n  let result = \"\";\n  for (const char of value.normalize(\"NFD\")) {\n    if (IGNORABLE.test(char)) continue;\n    result += prototypes.get(char) ?? char;\n  }\n  return result.normalize(\"NFD\");\n}\n", "// Finds values that look like another value but are not equal to it.\n// values: one column of the import. known: values you already store.\n// Clean both lists the same way first (see the note on case above).\nfunction findLookalikes(values, prototypes, known = []) {\n  // NFC: \"e\" + combining accent and the single character \"\\u00e9\" become equal.\n  const clean = (value) => (value == null ? \"\" : String(value).normalize(\"NFC\").trim());\n  const groups = new Map(); // skeleton -> Set of the different spellings\n  const add = (value) => {\n    const key = skeleton(value, prototypes);\n    if (key === \"\") return key; // only invisible characters: no group\n    if (!groups.has(key)) groups.set(key, new Set());\n    groups.get(key).add(value);\n    return key;\n  };\n  const knownSet = new Set(known.map(clean).filter(Boolean));\n  knownSet.forEach(add);\n  const texts = values.map(clean);\n  const keys = texts.map((text) => (text === \"\" ? null : add(text)));\n\n  const problems = [];\n  texts.forEach((value, index) => {\n    // Skip empty cells, and values you already store exactly.\n    if (keys[index] === null || knownSet.has(value)) return;\n    const nonAscii = /[^\\x20-\\x7e]/.test(value);\n    if (keys[index] === \"\") {\n      // The cell looks empty but is not: report it with no candidates.\n      problems.push({ index, value, looksLike: [], suggestion: null, nonAscii });\n      return;\n    }\n    const looksLike = [...groups.get(keys[index])]\n      .filter((other) => other !== value);\n    if (looksLike.length === 0) return;\n    const knownMatches = looksLike.filter((other) => knownSet.has(other));\n    const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;\n    problems.push({ index, value, looksLike, suggestion, nonAscii });\n  });\n  return problems;\n}\n", "// Serve your copy of the file with your app, and parse it once.\nconst response = await fetch(\"/data/confusables.txt\");\nif (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);\nconst prototypes = parseConfusables(await response.text());\n", "// For ASCII columns such as emails and SKUs: shows any other character\n// as its code point, so the user can see which one to retype.\nconst hex = (char) =>\n  char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\nconst visible = (value) =>\n  value.replace(/[^\\x20-\\x7e]/gu, (char) => `[U+${hex(char)}]`);\n\n// Emails ignore case: lowercase both lists. (Uppercase would lose the\n// rn/m match: RN does not look like M.)\nconst existingEmails = [\"bo@example.com\", \"Mia@example.com\"]\n  .map((email) => email.toLowerCase());\nconst emails = [\"bo@ex\\u0430mple.com\", \"rnia@example.com\", \"kim@example.com\"]\n  .map((email) => email.toLowerCase());\n\nfor (const problem of findLookalikes(emails, prototypes, existingEmails)) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const others = problem.looksLike.map(visible).join(\", \");\n  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);\n  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);\n}\n// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com\n//   Did you mean bo@example.com?\n// Row 3: rnia@example.com looks like mia@example.com\n//   Did you mean mia@example.com?\n\n// IDs ignore case too, but uppercase them: I looks like 1, i does not.\n// NFKC first turns full-width text into normal letters and digits.\nconst toId = (id) => (id == null ? \"\" : String(id).normalize(\"NFKC\").toUpperCase());\nconst skus = [\"SKU-10\", \"sku-io\", \"\\uff33\\uff2b\\uff35\\uff0d\\uff11\\uff11\"].map(toId);\n\n// The full-width SKU-11 becomes SKU-11, which you store: not reported.\nfindLookalikes(skus, prototypes, [\"SKU-11\"].map(toId))\n  .map(({ index, value, looksLike }) => `${index}: ${value} looks like ${looksLike.join(\", \")}`);\n// [ '0: SKU-10 looks like SKU-IO', '1: SKU-IO looks like SKU-10' ]\n"]) {
     assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
     assert(!/[\u0370-\u04ff]/.test(s));
   }
