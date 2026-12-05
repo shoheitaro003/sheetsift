@@ -1707,39 +1707,34 @@ function skeleton(value, prototypes) {
 
 CF_FIND = r'''// Finds values that look like another value but are not equal to it.
 // values: one column of the import. known: values you already store.
-// Clean both lists the same way first (see the note on case above).
+// Clean both lists the same way first (see "Case" above).
 function findLookalikes(values, prototypes, known = []) {
   // NFC: "e" + combining accent and the single character "\u00e9" become equal.
   const clean = (value) => (value == null ? "" : String(value).normalize("NFC").trim());
-  const groups = new Map(); // skeleton -> Set of the different spellings
-  const add = (value) => {
-    const key = skeleton(value, prototypes);
-    if (key === "") return key; // only invisible characters: no group
-    if (!groups.has(key)) groups.set(key, new Set());
-    groups.get(key).add(value);
-    return key;
-  };
   const knownSet = new Set(known.map(clean).filter(Boolean));
-  knownSet.forEach(add);
   const texts = values.map(clean);
-  const keys = texts.map((text) => (text === "" ? null : add(text)));
+
+  // Group every different spelling by its skeleton.
+  const groups = new Map(); // skeleton -> Set of spellings
+  for (const text of [...knownSet, ...texts]) {
+    const key = skeleton(text, prototypes);
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key).add(text);
+  }
 
   const problems = [];
   texts.forEach((value, index) => {
-    // Skip empty cells, and values you already store exactly.
-    if (keys[index] === null || knownSet.has(value)) return;
-    const nonAscii = /[^\x20-\x7e]/.test(value);
-    if (keys[index] === "") {
-      // The cell looks empty but is not: report it with no candidates.
-      problems.push({ index, value, looksLike: [], suggestion: null, nonAscii });
-      return;
-    }
-    const looksLike = [...groups.get(keys[index])]
-      .filter((other) => other !== value);
-    if (looksLike.length === 0) return;
+    if (value === "" || knownSet.has(value)) return; // empty, or stored exactly
+    const key = skeleton(value, prototypes);
+    // An empty key means only invisible characters: the cell looks empty but is not.
+    const looksLike = key === ""
+      ? []
+      : [...groups.get(key)].filter((other) => other !== value);
+    if (key !== "" && looksLike.length === 0) return;
     const knownMatches = looksLike.filter((other) => knownSet.has(other));
-    const suggestion = knownMatches.length === 1 ? knownMatches[0] : null;
-    problems.push({ index, value, looksLike, suggestion, nonAscii });
+    const oddChars = [...new Set(value.match(/[^\x20-\x7e]/gu) ?? [])]
+      .filter((char) => !looksLike.some((other) => other.includes(char)));
+    problems.push({ index, value, looksLike, knownMatches, oddChars });
   });
   return problems;
 }
@@ -1751,33 +1746,27 @@ if (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);
 const prototypes = parseConfusables(await response.text());
 '''
 
-CF_EXAMPLE = r'''// For ASCII columns such as emails and SKUs: shows any other character
-// as its code point, so the user can see which one to retype.
-const hex = (char) =>
-  char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
-const visible = (value) =>
-  value.replace(/[^\x20-\x7e]/gu, (char) => `[U+${hex(char)}]`);
+CF_EXAMPLE = r'''// Shows a character as its code point, so the user can see what to retype.
+const codePoint = (char) =>
+  "U+" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
 
-// Emails ignore case: lowercase both lists. (Uppercase would lose the
-// rn/m match: RN does not look like M.)
-const existingEmails = ["bo@example.com", "Mia@example.com"]
+// Emails: lowercase both lists.
+const existingEmails = ["bo@example.com", "Mia@example.com", "m\u00fcller@example.de"]
   .map((email) => email.toLowerCase());
-const emails = ["bo@ex\u0430mple.com", "rnia@example.com", "kim@example.com"]
+const emails = ["bo@ex\u0430mple.com", "rnia@example.com", "rn\u00fcller@example.de", "kim@example.com"]
   .map((email) => email.toLowerCase());
 
 for (const problem of findLookalikes(emails, prototypes, existingEmails)) {
   const row = problem.index + 2; // header in row 1, no rows skipped
-  const others = problem.looksLike.map(visible).join(", ");
-  console.log(`Row ${row}: ${visible(problem.value)} looks like ${others}`);
-  if (problem.suggestion) console.log(`  Did you mean ${problem.suggestion}?`);
+  const odd = problem.oddChars.map(codePoint).join(" ") || "none";
+  console.log(`Row ${row}: looks like ${problem.looksLike.join(", ")}; odd characters: ${odd}`);
 }
-// Row 2: bo@ex[U+0430]mple.com looks like bo@example.com
-//   Did you mean bo@example.com?
-// Row 3: rnia@example.com looks like mia@example.com
-//   Did you mean mia@example.com?
+// Row 2: looks like bo@example.com; odd characters: U+0430
+// Row 3: looks like mia@example.com; odd characters: none
+// Row 4: looks like müller@example.de; odd characters: none
 
-// IDs ignore case too, but uppercase them: I looks like 1, i does not.
-// NFKC first turns full-width text into normal letters and digits.
+// IDs: NFKC turns full-width text into normal letters and digits,
+// then uppercase both lists.
 const toId = (id) => (id == null ? "" : String(id).normalize("NFKC").toUpperCase());
 const skus = ["SKU-10", "sku-io", "\uff33\uff2b\uff35\uff0d\uff11\uff11"].map(toId);
 
@@ -1785,4 +1774,15 @@ const skus = ["SKU-10", "sku-io", "\uff33\uff2b\uff35\uff0d\uff11\uff11"].map(to
 findLookalikes(skus, prototypes, ["SKU-11"].map(toId))
   .map(({ index, value, looksLike }) => `${index}: ${value} looks like ${looksLike.join(", ")}`);
 // [ '0: SKU-10 looks like SKU-IO', '1: SKU-IO looks like SKU-10' ]
+'''
+
+CF_STORED = r'''// The lookup key for an email: the same cleaning as the import, then the
+// skeleton. Save it in an indexed column next to the email, never show it.
+const emailKey = (email) =>
+  skeleton(email.normalize("NFC").trim().toLowerCase(), prototypes);
+
+// On import: the keys of the column, without repeats.
+const importKeys = [...new Set(emails.map(emailKey))];
+// Then ask your database for the stored emails whose key is in importKeys,
+// and pass only those as known.
 '''
