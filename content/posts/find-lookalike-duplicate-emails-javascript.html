@@ -1,0 +1,108 @@
+title: Find lookalike duplicate emails in imports with JavaScript
+description: A Cyrillic "а" or "rn" typed for "m" gets a duplicate email past your import check. Tested JavaScript that finds them with Unicode's confusables.txt.
+date: 2026-12-06
+---
+<p>A customer imports a contact list. One row has <code>bo@exаmple.com</code>, where the <code>а</code> is Cyrillic (U+0430), and another has <code>b0b@example.com</code>, with a zero where <code>bob@example.com</code> has the letter o. Neither equals an email you already store, so your duplicate check lets both in as new contacts.</p>
+<p>By the end of this post you will have <code>findLookalikeEmails</code>: it takes an imported email column and the emails you store, and returns each row that only <em>looks</em> like a stored email or another row, with the email it probably meant and the characters to retype. It uses <code>confusables.txt</code>, the lookalike data Unicode publishes with its security standard, UTS #39. Every function and output below runs in <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our test file</a> (tests named <code>le:</code>) in Node 22 with version 18.0.0 of the file.</p>
+{{code:LE_PROBLEM}}
+<p>Equality, lowercasing and Unicode normalization all keep these pairs apart, because they are different strings. Our <a href="../detect-lookalike-cyrillic-greek-letters-javascript/">post on lookalike letters</a> flags an email that mixes Cyrillic and Latin, but it cannot say which stored email the user meant, and <code>b0b</code> is plain ASCII. For both you need data on which characters look alike.</p>
+
+<h2>Step 1: load confusables.txt</h2>
+<p>Each line of <code>confusables.txt</code> maps one character to its <em>prototype</em>: the character or short sequence that stands for everything that looks like it. The line <code>0430 ; 0061 ; MA</code> maps the Cyrillic <code>а</code> to the Latin <code>a</code>, and <code>006D ; 0072 006E ; MA</code> maps <code>m</code> to <code>rn</code>. UTS #39 says "Field 1 is the source, Field 2 is the target, and Field 3 is obsolete" (<a href="https://www.unicode.org/reports/tr39/tr39-34.html">UTS #39 revision 34</a>, version 18.0.0, dated 2026-08-27, section 4; read on 2026-12-06).</p>
+{{code:LE_PARSE}}
+<p>The parser throws on any line that is not an entry, such as the first line of an HTML error page served from a wrong URL. A table that loaded empty or half-read would let every email pass without a word.</p>
+<p>Run the check where your stored emails are, usually the server: in Node, pass <code>fs.readFileSync(path, "utf8")</code> to <code>parseConfusables</code>. To check a file against itself in the browser, serve the data file with your app:</p>
+{{code:LE_LOAD}}
+<p>We test with version 18.0.0 (dated 2026-08-06, 6,712 entries) from Unicode's <a href="https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/security/18.0.0/confusables.txt">unicodetools repository on GitHub</a> (downloaded 2026-12-06). It is 763&nbsp;KB, about 135&nbsp;KB with gzip. Keep your own copy rather than fetching it at run time, and keep its header, which links to Unicode's terms of use.</p>
+
+<h2>Step 2: compare skeletons, not emails</h2>
+<p>UTS #39 calls two strings confusable when their <em>skeletons</em> are equal. To build a skeleton, convert the text to NFD (accents split from their letters), remove default-ignorable characters such as the zero-width space, replace each character with its prototype, and apply NFD again (section 4).</p>
+{{code:LE_SKELETON}}
+<p>UTS #39 says a skeleton "is intended only for internal use for testing confusability of strings" and is "not suitable for display to users". The skeleton of <code>anna@example.com</code> is <code>anna@exarnple.corn</code>, so never show it or save it in place of the email.</p>
+<p>Some results, each checked by the tests:</p>
+<div class="table">
+<table>
+<thead><tr><th>Email A</th><th>Email B</th><th>What differs</th><th>Same skeleton?</th></tr></thead>
+<tbody>
+<tr class="le" data-a="bo@example.com" data-b="bo@ex\u0430mple.com"><td><code>bo@example.com</code></td><td><code>bo@exаmple.com</code></td><td>Cyrillic <code>а</code> (U+0430)</td><td>yes</td></tr>
+<tr class="le" data-a="mia@example.com" data-b="rnia@example.com"><td><code>mia@example.com</code></td><td><code>rnia@example.com</code></td><td><code>m</code> and <code>rn</code></td><td>yes</td></tr>
+<tr class="le" data-a="bob1@example.com" data-b="bobl@example.com"><td><code>bob1@example.com</code></td><td><code>bobl@example.com</code></td><td>digit <code>1</code> and letter <code>l</code></td><td>yes</td></tr>
+<tr class="le" data-a="bo@example.com" data-b="bo@exa\u200bmple.com"><td><code>bo@example.com</code></td><td><code>bo@exa\u200bmple.com</code></td><td>zero-width space, written here as an escape</td><td>yes</td></tr>
+<tr class="le" data-a="bo@example.com" data-b="\uff42\uff4f@example.com"><td><code>bo@example.com</code></td><td><code>ｂｏ@example.com</code></td><td>full-width letters</td><td>yes</td></tr>
+<tr class="le" data-a="jose@example.com" data-b="jos\u00e9@example.com"><td><code>jose@example.com</code></td><td><code>josé@example.com</code></td><td>an accent</td><td>no</td></tr>
+<tr class="le" data-a="bo@example.com" data-b="bo@exmaple.com"><td><code>bo@example.com</code></td><td><code>bo@exmaple.com</code></td><td>a typo</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>Skeletons keep accents and case. <code>josé</code> and <code>jose</code> stay apart on purpose. Case is handled in the next step.</p>
+<p>In plain ASCII the data maps only a few characters: <code>m</code> to <code>rn</code>, <code>1</code>, <code>I</code> and <code>|</code> to <code>l</code>, <code>0</code> to <code>O</code>, <code>%</code> to <code>°/₀</code>, and the quote characters <code>"</code> and <code>`</code>. There is no pair for <code>vv</code> and <code>w</code>, or <code>cl</code> and <code>d</code>.</p>
+
+<h2>Step 3: clean every email the same way</h2>
+<p>A skeleton only helps if both sides were cleaned by the same rule, so put the rule in one function and use it for imported emails, stored emails and lookup keys:</p>
+{{code:LE_CLEAN}}
+<p>Lowercase, not uppercase: lowercase keeps <code>rn</code> like <code>m</code>, while <code>RN</code> does not look like <code>M</code>. The cost is that <code>0</code> maps to a capital <code>O</code>, so a lowercase <code>o</code> no longer matches it; <code>emailKey</code> lowercases the skeleton again, and <code>b0b@example.com</code> then matches <code>bob@example.com</code>. Lowercasing the whole address also treats <code>Bo@example.com</code> and <code>bo@example.com</code> as one. That is a product choice, so make it on purpose.</p>
+
+<h2>Step 4: find the lookalikes</h2>
+<p><code>findLookalikeEmails</code> cleans both lists, groups every different spelling by <code>emailKey</code>, and reports an imported email whose group holds another spelling. Emails you store exactly, and exact repeats inside the file, are not reported: your normal duplicate check handles those.</p>
+{{code:LE_FIND}}
+<p>Here it is on a small column. The row numbers assume the header is row 1 and no rows were skipped.</p>
+{{code:LE_EXAMPLE}}
+<p><code>looksLike</code> holds cleaned addresses, so row 3 prints <code>bob@example.com</code> for the stored <code>Bob@example.com</code>. To show the stored record as saved, look it up by its cleaned form.</p>
+<p>Each problem has these fields:</p>
+<div class="table">
+<table>
+<thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+<tbody>
+<tr><td><code>index</code></td><td>The position in <code>column</code>. Empty cells keep their place, so you can map it back to a row. Show the user <code>column[index]</code>, what they actually typed, with the code points of any odd characters: a cell of invisible characters looks empty otherwise.</td></tr>
+<tr><td><code>email</code></td><td>The cleaned email, as compared. Use it for matching, not for display.</td></tr>
+<tr><td><code>looksLike</code></td><td>The other cleaned spellings with the same key, each once: stored emails first, then the file's emails in file order.</td></tr>
+<tr><td><code>knownMatches</code></td><td>The part of <code>looksLike</code> that you store. With exactly one, that is your suggestion. With several, the code cannot tell which one the user meant.</td></tr>
+<tr><td><code>oddChars</code></td><td>Characters outside printable ASCII that the email has more of than each <code>looksLike</code> spelling, such as the Cyrillic <code>а</code> or a zero-width space. Empty when the difference is plain ASCII, like <code>rn</code> for <code>m</code>; the <code>ü</code> in <code>rnüller</code> is not listed because <code>müller</code> has it too.</td></tr>
+</tbody>
+</table>
+</div>
+<p>When two rows of the file look like each other, both are reported, each pointing at the other, so the user sees a mark on each. A cell of only invisible characters, such as a lone zero-width space, is reported with an empty <code>looksLike</code>: it looks empty but is not. Cells of spaces, no-break spaces or a BOM are emptied by <code>trim()</code> and skipped.</p>
+<p>The stored email can be the odd one: if you store <code>bo@exa\u200bmple.com</code> and the import has the clean address, <code>oddChars</code> is empty and the stored email is the match. Before offering a stored email as the fix, run <code>oddChars(storedEmail, [problem.email])</code> for each known match; if that is not empty, flag the stored record instead.</p>
+<p>What we would do with each kind of match:</p>
+<div class="table">
+<table>
+<thead><tr><th>Match</th><th>Example</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td>One known match, <code>oddChars</code> not empty</td><td><code>bo@exаmple.com</code></td><td>Stop the row, name the odd characters by code point, offer the stored email.</td></tr>
+<tr><td>One known match, <code>oddChars</code> empty</td><td><code>b0b@example.com</code></td><td>Warn and offer the stored email, but let the user keep theirs: real addresses collide too (see Limits).</td></tr>
+<tr><td>Several known matches, <code>oddChars</code> not empty</td><td><code>bоbl@example.com</code> (Cyrillic <code>о</code>) when you store <code>bob1@example.com</code> and <code>bobl@example.com</code></td><td>Stop the row and list the candidates. There is no single suggestion.</td></tr>
+<tr><td>Several known matches, <code>oddChars</code> empty</td><td><code>mia1@example.com</code> when you store <code>mial@example.com</code> and <code>rnial@example.com</code></td><td>Warn and list the candidates. The user may mean a new address.</td></tr>
+<tr><td>No known match: it looks like another row</td><td><code>mia@example.com</code> and <code>rnia@example.com</code> in one file</td><td>Both rows are reported. Stop the row whose <code>oddChars</code> is not empty; otherwise warn and let the user confirm.</td></tr>
+<tr><td>Only invisible characters</td><td>a lone <code>\u200b</code></td><td>Treat it as an empty cell: stop the row if email is required.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>When you store many emails</h2>
+<p>Passing every stored email on each import does not scale to large tables. Instead, save each email's <code>emailKey</code> in an indexed column, and fetch only the stored emails whose key matches one from the import:</p>
+{{code:LE_STORED}}
+<p>The result equals passing every stored email, because emails with other skeletons can never match; our tests check this, including stored emails saved with capitals. Recompute all keys when you update <code>confusables.txt</code>, or when <code>process.versions.unicode</code> changes (see Limits). Our test runs a column of 20,000 emails and fails if that takes a second or more in Node 22. We have not measured larger files or browsers.</p>
+
+<h2>Libraries</h2>
+<p>On a Java server, ICU4J's <code>SpoofChecker</code> has <code>getSkeleton</code>, <code>areConfusable</code> and <code>getBidiSkeleton</code>, and says it is based on UTS #39 (<a href="https://unicode-org.github.io/icu-docs/apidoc/dev/icu4j/com/ibm/icu/text/SpoofChecker.html">ICU4J 79 API docs</a>, read 2026-12-06). PHP's intl extension has <a href="https://www.php.net/spoofchecker"><code>Spoofchecker::areConfusable</code></a> (PHP manual, read 2026-12-06), which compares two strings; its class lists no skeleton method, so it does not give you the key for the stored-email lookup above. We did not evaluate npm packages; if you use one, check which version of <code>confusables.txt</code> it ships. </p>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Real addresses collide.</strong> Because <code>m</code> maps to <code>rn</code> and <code>1</code> to <code>l</code>, the real and different <code>arnie@example.com</code> and <code>amie@example.com</code> match. That is why a plain-ASCII match is a warning, not an error.</li>
+<li><strong>Capital I.</strong> The data maps <code>I</code> to <code>l</code>, but <code>cleanEmail</code> lowercases first, so <code>Ian@example.com</code> and <code>lan@example.com</code> do not match.</li>
+<li><strong>Turkish dotted I.</strong> <code>"İnfo".toLowerCase()</code> gives <code>i</code> plus a combining dot, so it does not match <code>info</code>. Like an accent, the dot is visible, so we leave it.</li>
+<li><strong>Typos.</strong> <code>bo@exmaple.com</code> does not look like <code>bo@example.com</code> letter by letter, so this does not find it. That needs fuzzy matching, such as edit distance.</li>
+<li><strong>Aliases.</strong> A <code>+tag</code> or extra dots change the spelling, not only the look, so <code>bo+news@example.com</code> and <code>b.o@example.com</code> do not match <code>bo@example.com</code>.</li>
+<li><strong>Punycode domains.</strong> A domain stored in its ASCII <code>xn--</code> form does not match the lookalike it encodes. Convert such domains to Unicode first (in Node, <code>url.domainToUnicode</code>).</li>
+<li><strong>Right-to-left text.</strong> The full UTS #39 skeleton first puts text in display order with the Unicode Bidirectional Algorithm. <code>skeleton</code> skips that step, which changes nothing for left-to-right text. For Arabic or Hebrew addresses, use an implementation of the full algorithm, such as ICU's <code>getBidiSkeleton</code>.</li>
+<li><strong>Versions.</strong> UTS #39 says "The data may change between versions", so pin the file you test with. Skeletons also depend on the Unicode version of your JavaScript engine, used by <code>normalize()</code> and <code>\p{Default_Ignorable_Code_Point}</code>. Our run used Node 22.23 with Unicode 17.0 (<code>process.versions.unicode</code>) and the 18.0.0 file: mappings still apply to characters new in 18.0, but the engine treats those characters as unassigned when it normalizes and tests for ignorables. Compute stored and import keys with the same data file and Unicode version, and rebuild the stored keys when either changes.</li>
+<li><strong>Not a security boundary.</strong> This catches mistakes and copied lookalikes in imported data. It does not make an untrusted value safe to show or to use as a login.</li>
+<li><strong>Other columns.</strong> This post covers emails only. Product codes and IDs need a different cleaning rule (uppercase, so <code>I</code> stays like <code>1</code>) and full-width handling; we plan a separate post on them.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. The demo on our homepage finds the header row and reads each column's type, such as email, date or number, from its name and values. It runs in your browser: drop in a file and nothing is uploaded. It does not run the lookalike check from this post.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. Finding lookalike emails as shown here is not in SheetSift yet; you are free to use the functions in this post in your own code.</p>

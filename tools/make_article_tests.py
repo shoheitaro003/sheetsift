@@ -1886,4 +1886,205 @@ for _k in _th_names:
 TH_TESTS = TH_TESTS.replace("%%TH_ALL_JSON%%", _json.dumps([globals()[k] for k in _th_names]))
 TH_TESTS = TH_TESTS.replace("%%XLSX_VERSION%%", "0.20.3")
 out += TH_TESTS
+# --- blog/find-lookalike-duplicate-emails-javascript ---
+_le_names = ["LE_PROBLEM", "LE_PARSE", "LE_LOAD", "LE_SKELETON", "LE_CLEAN", "LE_FIND", "LE_EXAMPLE", "LE_STORED"]
+_le_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/find-lookalike-duplicate-emails-javascript.html")).read()
+_le_table = []
+for _a, _b, _row in _re.findall(r'<tr class="le" data-a="([^"]*)" data-b="([^"]*)">(.*?)</tr>', _le_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    _le_table.append([_a.encode().decode("unicode_escape"), _b.encode().decode("unicode_escape"), _cells])
+assert len(_le_table) == 7, len(_le_table)
+assert _ud.name("\u0430") == "CYRILLIC SMALL LETTER A" and _ud.name("\u043e") == "CYRILLIC SMALL LETTER O"
+assert "b\u043ebl@example.com" in _le_post and "ex\u0430mple.com" in _le_post
+LE_TESTS = r"""
+// --- blog/find-lookalike-duplicate-emails-javascript ---
+{
+%%LE_PARSE%%
+%%LE_SKELETON%%
+%%LE_CLEAN%%
+%%LE_FIND%%
+const lePath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const leText = require("fs").readFileSync(lePath, "utf8");
+const prototypes = parseConfusables(leText);
+const same = (a, b) => skeleton(a, prototypes) === skeleton(b, prototypes);
+const find = (column, stored) => findLookalikeEmails(column, prototypes, stored);
+
+ok("le: the data file is the version, size and entry count the post names", () => {
+  assert(/^# Date: 2026-08-06/m.test(leText) && /^# Version: 18\.0\.0$/m.test(leText));
+  assert(leText.includes("https://www.unicode.org/terms_of_use.html"));
+  assert.strictEqual(prototypes.size, 6712);
+  const bytes = require("fs").statSync(lePath).size;
+  assert.strictEqual(Math.round(bytes / 1000), 763);
+  for (const level of [6, 9]) { const gz = require("zlib").gzipSync(require("fs").readFileSync(lePath), { level }).length; assert(gz > 130000 && gz < 140000, gz); }
+  for (const source of prototypes.keys()) assert.strictEqual([...source].length, 1);
+});
+ok("le: the two lines quoted in the post", () => {
+  assert(/^0430 ;\t0061 ;\tMA\t/m.test(leText) && /^006D ;\t0072 006E ;\tMA\t/m.test(leText));
+  assert.strictEqual(prototypes.get("\u0430"), "a");
+  assert.strictEqual(prototypes.get("m"), "rn");
+});
+ok("le: parseConfusables rejects what is not the file", () => {
+  const bad = (text, pattern) => assert.throws(() => parseConfusables(text), pattern);
+  bad("<!DOCTYPE html>\n<html>", /line 1: not/);
+  bad("# confusables.txt\n\n0430 ; 0061\n", /line 3: not/);
+  bad("0430 ; 0061 ; MA\nhello ; 0061 ; MA\n", /line 2: not/);
+  bad("0430 ; 61 ; MA\n", /line 1: not/);
+  bad("", /no entries/);
+  bad("# only comments\n\n", /no entries/);
+  const small = parseConfusables("0430 ;\t0061 ;\tMA\t# ( \u0430 \u2192 a )\r\n006D ; 0072 006E ; MA\r\n");
+  assert.deepStrictEqual([...small], [["\u0430", "a"], ["m", "rn"]]);
+});
+ok("le: plain-ASCII mappings are the ones the post lists", () => {
+  const ascii = [];
+  for (let c = 32; c < 127; c++) { const ch = String.fromCharCode(c); if (prototypes.has(ch)) ascii.push(ch + ">" + prototypes.get(ch)); }
+  assert.deepStrictEqual(ascii, ['"' + ">''", "%>\u00b0/\u2080", "0>O", "1>l", "I>l", "`>'", "m>rn", "|>l"]);
+  assert(!same("vv", "w") && !same("cl", "d"));
+  assert.strictEqual(emailKey("b0b@example.com", prototypes), emailKey("Bob@example.com", prototypes));
+  assert.notStrictEqual(skeleton("b0b@example.com", prototypes), skeleton("bob@example.com", prototypes)); // why the key lowercases
+  assert.strictEqual(emailKey("b|l@x.io", prototypes), emailKey("bll@x.io", prototypes));
+  assert.deepStrictEqual(find(["b0b@example.com"], ["bob@example.com"])[0].knownMatches, ["bob@example.com"]);
+  assert(same("Ian", "lan") && !same("ian", "lan"));
+  assert.deepStrictEqual(find(["Ian@example.com"], ["lan@example.com"]), []);
+  // Two rows inside the file, one with a Cyrillic letter: only that row has oddChars.
+  assert.deepStrictEqual(find(["bo@example.com", "bo@ex\u0430mple.com"]).map((p) => p.oddChars.length), [0, 1]);
+  // Turkish dotted capital I lowercases to i + a combining dot: not matched, like an accent.
+  assert.strictEqual("\u0130nfo".toLowerCase(), "i\u0307nfo");
+  assert.deepStrictEqual(find(["\u0130nfo@x.io"], ["info@x.io"]), []);
+  // The stored email can be the odd one: check it before offering it.
+  const [p] = find(["bo@example.com"], ["bo@exa\u200bmple.com"]);
+  assert.deepStrictEqual(p.oddChars, []);
+  assert.deepStrictEqual(oddChars(p.knownMatches[0], [p.email]), ["\u200b"]);
+});
+ok("le: the problem lines give what the comment says", () => {
+  const src = %%LE_PROBLEM_JSON%%;
+  assert.deepStrictEqual(new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))(), []);
+  assert(src.includes("// [] - no duplicates found"));
+  assert.strictEqual("bo@ex\u0430mple.com".normalize("NFKC").toLowerCase(), "bo@ex\u0430mple.com");
+  assert.notStrictEqual("rnia".normalize("NFKC"), "mia");
+});
+ok("le: the skeleton table in the post matches the data", () => {
+  for (const [a, b, [shownA, shownB, , answer]] of %%LE_TABLE_JSON%%) {
+    const show = (v) => v.replace(/\u200b/g, "\\u200b");
+    assert.strictEqual(shownA, show(a)); assert.strictEqual(shownB, show(b));
+    assert.strictEqual(same(a, b) ? "yes" : "no", answer, a + " / " + b);
+    assert.notStrictEqual(a, b);
+  }
+  assert.strictEqual(skeleton("anna@example.com", prototypes), "anna@exarnple.corn");
+  assert(!same("RNIA", "MIA") && same("rnia", "mia")); // why lowercase
+});
+ok("le: cleanEmail", () => {
+  assert.strictEqual(cleanEmail(null), ""); assert.strictEqual(cleanEmail(undefined), "");
+  assert.strictEqual(cleanEmail(42), "42");
+  assert.strictEqual(cleanEmail("  Jose\u0301@X.io "), "jos\u00e9@x.io");
+  assert.strictEqual(cleanEmail("\ufeff\u00a0"), "");
+});
+ok("le: the example prints what its comments say", () => {
+  const src = %%LE_EXAMPLE_JSON%%;
+  const logs = [];
+  new Function("prototypes", "findLookalikeEmails", "console", src)(prototypes, findLookalikeEmails, { log: (line) => logs.push(line) });
+  const expected = src.split("\n").filter((l) => /^\/\/ Row /.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(expected.length, 3);
+  assert.deepStrictEqual(logs, expected);
+});
+ok("le: fields, order, empty cells, numbers and the decision-table examples", () => {
+  // Cyrillic a: one known match, odd character listed; value trimmed and cleaned.
+  assert.deepStrictEqual(find([" Bo@Ex\u0430mple.com "], ["BO@example.com ", null, undefined, ""]),
+    [{ index: 0, email: "bo@ex\u0430mple.com", looksLike: ["bo@example.com"], knownMatches: ["bo@example.com"], oddChars: ["\u0430"] }]);
+  // rn for m: one known match, no odd characters.
+  assert.deepStrictEqual(find(["rnia@example.com"], ["mia@example.com"])[0].oddChars, []);
+  // Several known matches: stored first, no single suggestion.
+  assert.deepStrictEqual(find(["b\u043ebl@example.com"], ["bob1@example.com", "bobl@example.com"])[0].knownMatches,
+    ["bob1@example.com", "bobl@example.com"]);
+  // Several known matches without odd characters.
+  const several = find(["mia1@example.com"], ["mial@example.com", "rnial@example.com"])[0];
+  assert.deepStrictEqual([several.knownMatches, several.oddChars], [["mial@example.com", "rnial@example.com"], []]);
+  // Two rows of the file look alike: both reported, each pointing at the other.
+  assert.deepStrictEqual(find(["mia@example.com", "rnia@example.com"]).map((p) => [p.index, p.looksLike, p.knownMatches]),
+    [[0, ["rnia@example.com"], []], [1, ["mia@example.com"], []]]);
+  // Stored first, then the file's spellings in file order, each once.
+  assert.deepStrictEqual(find(["rnia@example.com", "mi\u0430@example.com", "rnia@example.com"], ["mia@example.com"])[0].looksLike,
+    ["mia@example.com", "mi\u0430@example.com"]);
+  assert.strictEqual(find(Array(300).fill("rnia@x.io").concat(["mia@x.io"]))[0].looksLike.length, 1);
+  // Exact stored emails and exact repeats are not reported, also with case differences.
+  assert.deepStrictEqual(find(["a@x.io", "A@X.io", "", null, undefined], ["a@x.io"]), []);
+  assert.deepStrictEqual(find(["mia@x.io", "rnia@x.io"], ["mia@x.io", "RNIA@x.io"]), []);
+  // index keeps its place past empty cells.
+  assert.strictEqual(find(["", null, "bo@ex\u0430mple.com"], ["bo@example.com"])[0].index, 2);
+  // Numbers are compared as text.
+  assert.deepStrictEqual(find([10, "l0"], [10]).map((p) => p.email), ["l0"]);
+  // Accents: different emails, not reported. Decomposed accents equal composed ones.
+  assert.deepStrictEqual(find(["jos\u00e9@x.io"], ["jose@x.io"]), []);
+  assert.deepStrictEqual(find(["jose\u0301@x.io"], ["jos\u00e9@x.io"]), []);
+  // Without stored emails nothing gets a suggestion.
+  assert(find(["mia@x.io", "rnia@x.io"]).every((p) => p.knownMatches.length === 0));
+});
+ok("le: oddChars counts, invisible-only cells, trim", () => {
+  assert.deepStrictEqual(find(["bo@exa\u200bmple.com"], ["bo@example.com"])[0].oddChars, ["\u200b"]);
+  assert.deepStrictEqual(find(["rn\u00fcller@x.de"], ["m\u00fcller@x.de"])[0].oddChars, []);
+  // Stored already has one Cyrillic a; the import has two: still listed.
+  assert.deepStrictEqual(find(["\u0430nn\u0430@x.io"], ["\u0430nna@x.io"])[0].oddChars, ["\u0430"]);
+  assert.deepStrictEqual(find(["\u0430nna@x.io"], ["\u0430nna@x.io", "anna@x.io"]), []);
+  assert.deepStrictEqual(oddChars("\u0430nna", ["\u0430nna", "anna"]), []);
+  // A cell of only invisible characters: reported, no candidates.
+  assert.deepStrictEqual(find(["\u200b", "a@x.io"], ["a@x.io", "\u200d"]),
+    [{ index: 0, email: "\u200b", looksLike: [], knownMatches: [], oddChars: ["\u200b"] }]);
+  // Spaces, no-break spaces and BOM are trimmed away: empty, skipped.
+  assert.deepStrictEqual(find(["\ufeff", "\u00a0 ", "  "]), []);
+});
+ok("le: limits the post states", () => {
+  assert(same("arnie@example.com", "amie@example.com"));
+  assert(!same("bo@example.com", "bo@exmaple.com"));
+  assert.deepStrictEqual(find(["bo+news@example.com", "b.o@example.com"], ["bo@example.com"]), []);
+  const puny = require("url").domainToASCII("ex\u0430mple.com");
+  assert(puny.startsWith("xn--"));
+  assert.strictEqual(require("url").domainToUnicode(puny), "ex\u0430mple.com");
+  assert.deepStrictEqual(find(["bo@" + puny], ["bo@example.com"]), []);
+  assert.strictEqual(find(["bo@" + require("url").domainToUnicode(puny)], ["bo@example.com"]).length, 1);
+  assert(same("sku-io", "sku-io") && !same("sku-io", "sku-10") && same("SKU-IO", "SKU-10"));
+});
+ok("le: the stored-key snippet gives the same result as passing every stored email", () => {
+  const column = ["bo@ex\u0430mple.com", "RNIA@example.com", " Kim@Example.com", "arnie@example.com", null];
+  const got = new Function("emailKey", "prototypes", "column", %%LE_STORED_JSON%% + "\nreturn { emailKey: (e) => emailKey(e, prototypes), importKeys };")(emailKey, prototypes, column);
+  const stored = ["bo@example.com", "Mia@example.com", "kim@example.com", "amie@example.com", "zed@example.com"];
+  const rows = stored.map((email) => ({ email, key: got.emailKey(email) }));
+  assert(!got.importKeys.includes(""));
+  const storedMatches = rows.filter((row) => got.importKeys.includes(row.key)).map((row) => row.email);
+  assert.deepStrictEqual(storedMatches, ["bo@example.com", "Mia@example.com", "kim@example.com", "amie@example.com"]);
+  assert.deepStrictEqual(find(column, storedMatches), find(column, stored));
+  assert.strictEqual(find(column, storedMatches).length, 3);
+  // A key built from the raw value would miss Mia.
+  assert.notStrictEqual(skeleton("Mia@example.com", prototypes), got.emailKey("rnia@example.com"));
+  assert.strictEqual(got.emailKey("Mia@example.com"), got.emailKey("rnia@example.com"));
+});
+ok("le: 20,000 rows take under a second", () => {
+  const column = Array.from({ length: 20000 }, (_, i) => `user${i}@example.com`);
+  column.push("user1@ex\u0430mple.com");
+  const start = Date.now();
+  const problems = find(column, ["user1@example.com"]);
+  assert(Date.now() - start < 1000);
+  assert.deepStrictEqual(problems.map((p) => p.index), [20000]);
+});
+ok("le: the load snippet works and refuses a bad response", async () => {
+  const run = (fetch) => new (Object.getPrototypeOf(async () => {}).constructor)(
+    "fetch", "parseConfusables", %%LE_LOAD_JSON%% + "\nreturn prototypes;")(fetch, parseConfusables);
+  const reply = (status, body) => async () => ({ ok: status === 200, status, text: async () => body });
+  assert.strictEqual((await run(reply(200, leText))).size, 6712);
+  await assert.rejects(run(reply(404, "Not found")), /HTTP 404/);
+  await assert.rejects(run(reply(200, "<!doctype html><html></html>")), /line 1: not/);
+});
+ok("le: snippets have no invisible or Cyrillic characters", () => {
+  for (const s of %%LE_ALL_JSON%%) {
+    assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+    assert(!/[\u0370-\u04ff]/.test(s));
+  }
+});
+}
+"""
+for _k in _le_names:
+    LE_TESTS = LE_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    LE_TESTS = LE_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+LE_TESTS = LE_TESTS.replace("%%LE_TABLE_JSON%%", _json.dumps(_le_table))
+LE_TESTS = LE_TESTS.replace("%%LE_ALL_JSON%%", _json.dumps([globals()[k] for k in _le_names]))
+assert "%%" not in LE_TESTS
+out += LE_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

@@ -1661,3 +1661,137 @@ row 1: no group label covers two columns; is this a one-row header?
 D2: "Cost" has no group label above it
 F2: "Cost" has no group label above it
 '''
+
+# --- blog/find-lookalike-duplicate-emails-javascript ---
+LE_PROBLEM = r'''const stored = ["bo@example.com", "bob@example.com"];
+const imported = ["bo@ex\u0430mple.com", "b0b@example.com"];
+
+imported.filter((email) => stored.includes(email)); // [] - no duplicates found
+'''
+
+LE_PARSE = r'''// Reads Unicode's confusables.txt into a Map from a character to its
+// prototype: the character or short sequence that stands for its lookalikes.
+function parseConfusables(text) {
+  const prototypes = new Map();
+  const toChars = (hex) =>
+    String.fromCodePoint(...hex.split(" ").map((code) => parseInt(code, 16)));
+  text.split(/\r?\n/).forEach((line, i) => {
+    const data = line.split("#")[0].trim();
+    if (data === "") return; // a comment or a blank line
+    const fields = data.split(";").map((field) => field.trim());
+    const valid = fields.length === 3 &&
+      /^[0-9A-F]{4,6}$/.test(fields[0]) &&
+      /^[0-9A-F]{4,6}( [0-9A-F]{4,6})*$/.test(fields[1]);
+    if (!valid) throw new Error(`confusables.txt line ${i + 1}: not an entry`);
+    prototypes.set(toChars(fields[0]), toChars(fields[1]));
+  });
+  if (prototypes.size === 0) throw new Error("confusables.txt: no entries");
+  return prototypes;
+}
+'''
+
+LE_LOAD = r'''// Browser: serve your copy of the file with your app and parse it once.
+const response = await fetch("/data/confusables.txt");
+if (!response.ok) throw new Error(`confusables.txt: HTTP ${response.status}`);
+const prototypes = parseConfusables(await response.text());
+'''
+
+LE_SKELETON = r'''// Zero-width space, soft hyphen and other characters that show nothing.
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
+// The UTS #39 skeleton of left-to-right text. Two values look alike when
+// their skeletons are equal. Compare skeletons; never show or store them
+// in place of the value.
+function skeleton(text, prototypes) {
+  let result = "";
+  for (const char of text.normalize("NFD")) {
+    if (IGNORABLE.test(char)) continue;
+    result += prototypes.get(char) ?? char;
+  }
+  return result.normalize("NFD");
+}
+'''
+
+LE_CLEAN = r'''// One cleaning rule for every email you compare: imported, stored or keyed.
+// NFC makes "e" + a separate accent mark equal to the single character.
+// Lowercasing the whole address is a product choice (see below).
+// Accepts null and numbers, because cells can be empty or numeric.
+function cleanEmail(value) {
+  if (value == null) return "";
+  return String(value).normalize("NFC").trim().toLowerCase();
+}
+
+// The key two emails must share to look alike. The skeleton is lowercased
+// too, because confusables.txt maps the digit 0 to a capital O.
+function emailKey(value, prototypes) {
+  return skeleton(cleanEmail(value), prototypes).toLowerCase();
+}
+'''
+
+LE_FIND = r'''// Finds imported emails that look like a stored email or another row,
+// but are not equal to it. Exact duplicates are left to your normal check.
+function findLookalikeEmails(column, prototypes, stored = []) {
+  const storedSet = new Set(stored.map(cleanEmail).filter(Boolean));
+  const emails = column.map(cleanEmail);
+  const keys = emails.map((email) => emailKey(email, prototypes));
+
+  // Group every different spelling by its skeleton.
+  const groups = new Map(); // skeleton -> Set of spellings
+  const add = (key, email) => {
+    if (!groups.has(key)) groups.set(key, new Set());
+    groups.get(key).add(email);
+  };
+  for (const email of storedSet) add(emailKey(email, prototypes), email);
+  emails.forEach((email, i) => add(keys[i], email));
+
+  const problems = [];
+  emails.forEach((email, index) => {
+    if (email === "" || storedSet.has(email)) return; // empty, or stored exactly
+    const key = keys[index];
+    // An empty key means only invisible characters: the cell looks empty but is not.
+    const looksLike = key === "" ? [] : [...groups.get(key)].filter((other) => other !== email);
+    if (key !== "" && looksLike.length === 0) return;
+    const knownMatches = looksLike.filter((other) => storedSet.has(other));
+    problems.push({ index, email, looksLike, knownMatches, oddChars: oddChars(email, looksLike) });
+  });
+  return problems;
+}
+
+// Characters outside printable ASCII that the email has more of than every
+// spelling it looks like: usually the ones the user has to retype.
+function oddChars(email, looksLike) {
+  const count = (text, char) => text.split(char).length - 1;
+  const unusual = [...new Set(email.match(/[^\x20-\x7e]/gu) ?? [])];
+  return unusual.filter((char) =>
+    looksLike.every((other) => count(other, char) < count(email, char)));
+}
+'''
+
+LE_EXAMPLE = r'''// Shows a character as its code point, so the user can see what to retype.
+const codePoint = (char) =>
+  "U+" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+
+const stored = ["bo@example.com", "Bob@example.com", "m\u00fcller@example.de"];
+const column = ["bo@ex\u0430mple.com", "B0B@example.com", "rn\u00fcller@example.de", "kim@example.com"];
+
+for (const problem of findLookalikeEmails(column, prototypes, stored)) {
+  const row = problem.index + 2; // header in row 1, no rows skipped
+  const odd = problem.oddChars.map(codePoint).join(" ") || "none";
+  console.log(`Row ${row}: looks like ${problem.looksLike.join(", ")}; odd: ${odd}`);
+}
+// Row 2: looks like bo@example.com; odd: U+0430
+// Row 3: looks like bob@example.com; odd: none
+// Row 4: looks like müller@example.de; odd: none
+'''
+
+LE_STORED = r'''// Save emailKey(email, prototypes) in an indexed column next to each
+// stored email, computed by the same code as the import.
+
+// On import: the keys of the column, without repeats or empty cells.
+const importKeys = [...new Set(column.map((email) => emailKey(email, prototypes)))]
+  .filter((key) => key !== "");
+
+// Ask your database for the stored emails whose key is in importKeys
+// (for example WHERE email_key = ANY($1)), then pass them as stored:
+// findLookalikeEmails(column, prototypes, storedMatches);
+'''
