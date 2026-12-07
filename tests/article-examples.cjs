@@ -3339,3 +3339,251 @@ ok("le: snippets have no invisible or Cyrillic characters", () => {
   }
 });
 }
+
+// --- blog/find-lookalike-duplicate-product-codes-javascript ---
+{
+// Reads Unicode's confusables.txt into a Map from a character to its
+// prototype: the character or short sequence that stands for its lookalikes.
+function parseConfusables(text) {
+  const prototypes = new Map();
+  const toChars = (hex) =>
+    String.fromCodePoint(...hex.split(" ").map((code) => parseInt(code, 16)));
+  text.split(/\r?\n/).forEach((line, i) => {
+    const data = line.split("#")[0].trim();
+    if (data === "") return; // a comment or a blank line
+    const fields = data.split(";").map((field) => field.trim());
+    const valid = fields.length === 3 &&
+      /^[0-9A-F]{4,6}$/.test(fields[0]) &&
+      /^[0-9A-F]{4,6}( [0-9A-F]{4,6})*$/.test(fields[1]);
+    if (!valid) throw new Error(`confusables.txt line ${i + 1}: not an entry`);
+    prototypes.set(toChars(fields[0]), toChars(fields[1]));
+  });
+  if (prototypes.size === 0) throw new Error("confusables.txt: no entries");
+  return prototypes;
+}
+
+// Zero-width space, soft hyphen and other characters that show nothing.
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
+// The UTS #39 skeleton of left-to-right text. Two values look alike when
+// their skeletons are equal. Compare skeletons; never show or store them
+// in place of the value.
+function skeleton(text, prototypes) {
+  let result = "";
+  for (const char of text.normalize("NFD")) {
+    if (IGNORABLE.test(char)) continue;
+    result += prototypes.get(char) ?? char;
+  }
+  return result.normalize("NFD");
+}
+
+// One cleaning rule for every code you compare or save.
+// NFKC turns full-width letters, digits and the full-width hyphen into
+// plain ones. Uppercase keeps I like 1 and O like 0.
+// Accepts null and numbers, because cells can be empty or numeric.
+function cleanCode(value) {
+  if (value == null) return "";
+  return String(value).normalize("NFKC").trim().toUpperCase();
+}
+
+// The key two codes must share to look alike. confusables.txt maps long
+// dashes (em dash, the kanji for "one", box lines) to the Japanese long
+// vowel mark; in a code column they all mean the hyphen.
+function codeKey(value, prototypes) {
+  return skeleton(cleanCode(value), prototypes).replaceAll("\u30fc", "-");
+}
+
+// Checks a column of codes. allowed is a regular expression (without the
+// g or y flag) that matches one character your codes may contain. A row is
+// reported when it has other characters, or when it looks like a stored
+// code or another row without being equal to it.
+function checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {
+  const storedSet = new Set(stored.map(cleanCode).filter(Boolean));
+  const codes = column.map(cleanCode);
+  const keyOf = new Map(); // cleaned code -> key, computed once per spelling
+  const key = (code) => {
+    if (!keyOf.has(code)) keyOf.set(code, codeKey(code, prototypes));
+    return keyOf.get(code);
+  };
+
+  // Every different spelling, grouped by key: stored codes first.
+  const groups = new Map(); // key -> Set of spellings
+  for (const code of [...storedSet, ...codes]) {
+    if (code === "") continue;
+    if (!groups.has(key(code))) groups.set(key(code), new Set());
+    groups.get(key(code)).add(code);
+  }
+
+  const problems = [];
+  codes.forEach((code, index) => {
+    if (code === "" || storedSet.has(code)) return; // empty, or stored exactly
+    const badChars = [...new Set([...code].filter((char) => !allowed.test(char)))];
+    const looksLike = [...groups.get(key(code))].filter((other) => other !== code);
+    if (badChars.length === 0 && looksLike.length === 0) return;
+    const knownMatches = looksLike.filter((other) => storedSet.has(other));
+    problems.push({ index, code, badChars, looksLike, knownMatches });
+  });
+  return problems;
+}
+
+const lcPath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const lcText = require("fs").readFileSync(lcPath, "utf8");
+const prototypes = parseConfusables(lcText);
+const key = (v) => codeKey(v, prototypes);
+const check = (column, stored, allowed) => checkCodes(column, prototypes, allowed ? { stored, allowed } : { stored });
+const hex = (c) => "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+
+ok("lc: the data file is the version, date and size the post names", () => {
+  assert(/^# Version: 18\.0\.0$/m.test(lcText) && /^# Date: 2026-08-06/m.test(lcText) && prototypes.size === 6712);
+  assert.strictEqual(Math.round(require("fs").statSync(lcPath).size / 1000), 763);
+});
+ok("lc: the load snippet reads the file", () => {
+  const src = "// Node, on the server where your stored codes are. Parse the file once\n// at startup and reuse the Map for every import.\nconst fs = require(\"node:fs\");\nconst prototypes = parseConfusables(fs.readFileSync(\"data/confusables.txt\", \"utf8\"));\n".replace('"data/confusables.txt"', JSON.stringify(lcPath));
+  assert.strictEqual(new Function("require", "parseConfusables", src + "\nreturn prototypes;")(require, parseConfusables).size, 6712);
+  assert.throws(() => parseConfusables("<!doctype html>"), /line 1: not/);
+});
+ok("lc: numbers, sticky regexes and characters newer than the engine", () => {
+  assert.strictEqual(cleanCode(1e21), "1E+21"); assert.strictEqual(cleanCode(7), "7");
+  // Characters the engine does not know yet are outside an ASCII allowed: reported.
+  const unknown = [...prototypes.keys()].filter((c) => /\p{Cn}/u.test(c));
+  assert(unknown.length > 0);
+  for (const c of unknown) assert.deepStrictEqual(checkCodes(["A" + c], prototypes)[0].badChars, [c]);
+  assert("// Checks a column of codes. allowed is a regular expression (without the\n// g or y flag) that matches one character your codes may contain. A row is\n// reported when it has other characters, or when it looks like a stored\n// code or another row without being equal to it.\nfunction checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {\n  const storedSet = new Set(stored.map(cleanCode).filter(Boolean));\n  const codes = column.map(cleanCode);\n  const keyOf = new Map(); // cleaned code -> key, computed once per spelling\n  const key = (code) => {\n    if (!keyOf.has(code)) keyOf.set(code, codeKey(code, prototypes));\n    return keyOf.get(code);\n  };\n\n  // Every different spelling, grouped by key: stored codes first.\n  const groups = new Map(); // key -> Set of spellings\n  for (const code of [...storedSet, ...codes]) {\n    if (code === \"\") continue;\n    if (!groups.has(key(code))) groups.set(key(code), new Set());\n    groups.get(key(code)).add(code);\n  }\n\n  const problems = [];\n  codes.forEach((code, index) => {\n    if (code === \"\" || storedSet.has(code)) return; // empty, or stored exactly\n    const badChars = [...new Set([...code].filter((char) => !allowed.test(char)))];\n    const looksLike = [...groups.get(key(code))].filter((other) => other !== code);\n    if (badChars.length === 0 && looksLike.length === 0) return;\n    const knownMatches = looksLike.filter((other) => storedSet.has(other));\n    problems.push({ index, code, badChars, looksLike, knownMatches });\n  });\n  return problems;\n}\n".includes("without the\n// g or y flag"));
+});
+ok("lc: the problem lines give what the comment says", () => {
+  const src = "const stored = [\"SKU-10\", \"AB-200\"];\nconst imported = [\n  \"SKU-IO\",       // letters I and O instead of digits\n  \"\uff21\uff22\uff0d\uff12\uff10\uff10\", // typed with a Japanese keyboard in full-width mode\n  \"SKU\\u30fc10\",  // Japanese long vowel mark (U+30FC) instead of the hyphen\n];\n\nimported.filter((code) => stored.includes(code)); // [] - no duplicates found\n";
+  assert.deepStrictEqual(new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))(), []);
+  assert(src.includes("\uff21\uff22\uff0d\uff12\uff10\uff10") && src.includes("\\u30fc"));
+});
+ok("lc: the mappings the post states", () => {
+  assert.strictEqual(prototypes.get("1"), "l"); assert.strictEqual(prototypes.get("I"), "l");
+  assert.strictEqual(prototypes.get("0"), "O");
+  assert.strictEqual(prototypes.get("i"), undefined); assert.strictEqual(prototypes.get("o"), undefined);
+  assert.strictEqual(prototypes.get("\u0410"), "A");
+  assert.strictEqual(prototypes.get("\u2013"), "-"); assert.strictEqual(prototypes.get("\u2014"), "\u30fc");
+  assert.strictEqual(prototypes.get("\u4e00"), "\u30fc");
+  const toLong = [...prototypes].filter(([, p]) => p === "\u30fc").map(([c]) => c);
+  assert.strictEqual(toLong.length, 16);
+  assert(toLong.includes("\u3161")); // Korean
+  assert.strictEqual(skeleton("SKU-10", prototypes), "SKU-lO");
+  assert.strictEqual(key("sku-io"), key("SKU-10"));
+  assert.notStrictEqual(skeleton("sku-io", prototypes), skeleton("sku-10", prototypes)); // why uppercase
+  assert.strictEqual("\u2460".normalize("NFKC"), "1"); assert.strictEqual(cleanCode("\uff53\uff4b\uff55"), "SKU");
+  assert.strictEqual(cleanCode("\uff21\uff22\uff0d\uff12\uff10\uff10"), "AB-200");
+  // The dash rule touches only matching: the cleaned code keeps the mark.
+  assert.strictEqual(cleanCode("\u30dc\u30fc\u30eb"), "\u30dc\u30fc\u30eb");
+  assert.strictEqual(key("\u30dc\u30fc\u30eb"), key("\u30dc-\u30eb"));
+});
+ok("lc: the dash table matches the data", () => {
+  for (const [dash, [shown, name, proto, plain, withKey]] of [["-", ["-", "hyphen-minus U+002D", "itself", "yes", "yes"]], ["\u2010", ["\u2010", "hyphen U+2010", "U+002D", "yes", "yes"]], ["\u2013", ["\u2013", "en dash U+2013", "U+002D", "yes", "yes"]], ["\u2212", ["\u2212", "minus sign U+2212", "U+002D", "yes", "yes"]], ["\uff0d", ["\uff0d", "full-width hyphen U+FF0D", "U+30FC", "yes, because NFKC makes it - first", "yes"]], ["\u2014", ["\u2014", "em dash U+2014", "U+30FC", "no", "yes"]], ["\u30fc", ["\u30fc", "long vowel mark U+30FC", "itself", "no", "yes"]], ["\uff70", ["\uff70", "half-width long vowel mark U+FF70", "U+30FC", "no", "yes"]], ["\u4e00", ["\u4e00", "kanji \"one\" U+4E00", "U+30FC", "no", "yes"]], ["\u2500", ["\u2500", "box drawing line U+2500", "U+30FC", "no", "yes"]]]) {
+    assert.strictEqual(shown, dash);
+    assert(name.endsWith(hex(dash)), name);
+    const p = prototypes.get(dash);
+    assert.strictEqual(proto, p === undefined ? "itself" : hex(p));
+    const code = "SKU" + dash + "10";
+    const plainSame = skeleton(cleanCode(code), prototypes) === skeleton(cleanCode("SKU-10"), prototypes);
+    assert.strictEqual(plain.startsWith("yes"), plainSame, name);
+    assert.strictEqual(plain.includes("NFKC"), dash === "\uff0d");
+    assert.strictEqual(withKey, key(code) === key("SKU-10") ? "yes" : "no");
+  }
+});
+ok("lc: the match table matches the data", () => {
+  for (const [a, b, [shownA, shownB, , answer]] of [["SKU-10", "SKU-IO", ["SKU-10", "SKU-IO", "letters I and O", "yes"]], ["SKU-10", "sku-1o", ["SKU-10", "sku-1o", "lowercase letter o", "yes"]], ["AB-200", "\u0410\u0412-200", ["AB-200", "\u0410\u0412-200", "Cyrillic \u0410 and \u0412", "yes"]], ["SKU-10", "SKU-1\u200b0", ["SKU-10", "SKU-1\\u200b0", "zero-width space, written here as an escape", "yes"]], ["SKU-10", "SKU-\u2460\u24ea", ["SKU-10", "SKU-\u2460\u24ea", "circled digits", "yes"]], ["NEW-1", "new-l", ["NEW-1", "new-l", "lowercase l for 1", "no"]], ["S5-8", "SS-B", ["S5-8", "SS-B", "5 and S, 8 and B", "no"]], ["Z2-6", "ZZ-G", ["Z2-6", "ZZ-G", "2 and Z, 6 and G", "no"]], ["SKU-10", "SKU 10", ["SKU-10", "SKU 10", "a space for the hyphen", "no"]], ["007", "7", ["007", "7", "leading zeros", "no"]]]) {
+    assert.strictEqual(shownA, a); assert.strictEqual(shownB, b.replace(/\u200b/g, "\\u200b"));
+    assert.strictEqual(key(a) === key(b) ? "yes" : "no", answer, a + " / " + b);
+    assert.notStrictEqual(a, b);
+  }
+});
+ok("lc: cleanCode", () => {
+  assert.strictEqual(cleanCode(null), ""); assert.strictEqual(cleanCode(undefined), "");
+  assert.strictEqual(cleanCode(7), "7"); assert.strictEqual(cleanCode("  ab-1 "), "AB-1");
+  assert.strictEqual(cleanCode("\ufeff\u00a0\u3000"), "");
+  assert.strictEqual(cleanCode("\uff70"), "\u30fc"); // half-width mark becomes the full one
+});
+ok("lc: the example prints what its comments say", () => {
+  const src = "// Shows a character as its code point, so the user can see what to retype.\nconst codePoint = (char) =>\n  \"U+\" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\n\nconst stored = [\"SKU-10\", \"AB-200\", \"KX-7\"];\nconst column = [\n  \"sku-io\",          // row 2: letters for digits\n  \"\uff21\uff22\uff0d\uff12\uff10\uff10\",    // row 3: full-width, cleans to AB-200: an exact duplicate\n  \"SKU\\u30fc10\",     // row 4: long vowel mark as the hyphen\n  \"\\u041aX-7\",       // row 5: Cyrillic K\n  \"KX-8\",            // row 6: a new code\n  \"NEW-1\", \"NEW-I\",  // rows 7 and 8: two new codes that look alike\n];\n\nfor (const problem of checkCodes(column, prototypes, { stored })) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const bad = problem.badChars.map(codePoint).join(\" \") || \"none\";\n  const like = problem.looksLike.join(\", \") || \"nothing\";\n  console.log(`Row ${row}: looks like ${like}; bad: ${bad}`);\n}\n// Row 2: looks like SKU-10, SKU\u30fc10; bad: none\n// Row 4: looks like SKU-10, SKU-IO; bad: U+30FC\n// Row 5: looks like KX-7; bad: U+041A\n// Row 7: looks like NEW-I; bad: none\n// Row 8: looks like NEW-1; bad: none\n";
+  const logs = [];
+  new Function("prototypes", "checkCodes", "console", src)(prototypes, checkCodes, { log: (line) => logs.push(line) });
+  const expected = src.split("\n").filter((l) => /^\/\/ Row /.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(expected.length, 5);
+  assert.deepStrictEqual(logs, expected);
+});
+ok("lc: fields, order, exact matches, empty cells, allowed", () => {
+  assert.deepStrictEqual(check([" sku\u30fc1o "], ["SKU-10 ", null, ""]),
+    [{ index: 0, code: "SKU\u30fc1O", badChars: ["\u30fc"], looksLike: ["SKU-10"], knownMatches: ["SKU-10"] }]);
+  // Bad characters without any lookalike.
+  assert.deepStrictEqual(check(["\u041aX-7"], []).map((p) => [p.badChars, p.looksLike]), [[["\u041a"], []]]);
+  // Several known matches.
+  assert.deepStrictEqual(check(["SKU-1O"], ["SKU-10", "SKU-IO"])[0].knownMatches, ["SKU-10", "SKU-IO"]);
+  // Two rows of the file: both reported, no known matches.
+  assert.deepStrictEqual(check(["NEW-1", "NEW-I"], []).map((p) => [p.index, p.looksLike, p.knownMatches]),
+    [[0, ["NEW-I"], []], [1, ["NEW-1"], []]]);
+  // Exact stored codes, full-width and case variants of them, repeats and empty cells: nothing.
+  assert.deepStrictEqual(check(["AB-200", "\uff21\uff22\uff0d\uff12\uff10\uff10", "ab-200", "AB-200", "", null, undefined], ["AB-200"]), []);
+  assert.deepStrictEqual(check(["KX-8", "KX-8"], ["KX-7"]), []);
+  // Index keeps its place; numbers compared as text.
+  assert.strictEqual(check(["", null, "SKU-IO"], ["SKU-10"])[0].index, 2);
+  assert.deepStrictEqual(check([10, "IO"], [10]).map((p) => p.code), ["IO"]);
+  // Stored first, then file order, each spelling once.
+  assert.deepStrictEqual(check(["SKU-IO", "SKU-1O", "SKU-IO"], ["SKU-10"])[0].looksLike, ["SKU-10", "SKU-1O"]);
+  assert.strictEqual(check(Array(300).fill("SKU-IO").concat(["SKU-10"]), [])[0].looksLike.length, 1);
+  // A cell of only invisible characters: reported as bad, nothing it looks like.
+  assert.deepStrictEqual(check(["\u200b"], ["AB-1"]), [{ index: 0, code: "\u200b", badChars: ["\u200b"], looksLike: [], knownMatches: [] }]);
+  assert.deepStrictEqual(check(["SKU-1\u200b0"], ["SKU-10"])[0].badChars, ["\u200b"]);
+  // A scheme without I and O: SKU-IO becomes an error.
+  assert.deepStrictEqual(check(["SKU-IO"], ["SKU-10"], /[A-HJ-NP-Z0-9-]/)[0].badChars, ["I", "O"]);
+  assert.deepStrictEqual(check(["A.B_1"], [], /[A-Z0-9._-]/), []);
+  assert.deepStrictEqual(check(["A.B_1"], []).map((p) => p.badChars), [[".", "_"]]);
+  // Default option object.
+  assert.deepStrictEqual(checkCodes(["SKU-IO"], prototypes), []);
+});
+ok("lc: limits the post states", () => {
+  assert.notStrictEqual(key("new-l"), key("NEW-1"));
+  for (const [a, b] of [["5", "S"], ["8", "B"], ["2", "Z"], ["6", "G"]]) assert.notStrictEqual(key(a), key(b));
+  assert.notStrictEqual(key("SKU 10"), key("SKU-10")); assert.notStrictEqual(key("SKU10"), key("SKU-10"));
+  assert.strictEqual(key("SKU-I0"), key("SKU-10"));
+  assert.strictEqual(process.versions.unicode, "17.0");
+});
+ok("lc: stored keys in an index select the same matches as passing every stored code", () => {
+  const stored = ["SKU-10", "AB-200", "KX-7", "ZZ-9", "new-i"];
+  const column = ["sku-io", "\u0410B-200", "NEW-1", "QQ-1", null];
+  const index = new Map();
+  for (const code of stored) { const k = key(code); index.set(k, [...(index.get(k) || []), code]); }
+  const importKeys = [...new Set(column.map(key))].filter((k) => k !== "");
+  const storedMatches = importKeys.flatMap((k) => index.get(k) || []);
+  assert.deepStrictEqual(storedMatches, ["SKU-10", "AB-200", "new-i"]);
+  assert.deepStrictEqual(check(column, storedMatches), check(column, stored));
+  assert.strictEqual(check(column, stored).length, 3);
+});
+ok("lc: round-2 claims", () => {
+  assert(/^0410 ;\t0041 ;\tMA\t/m.test(lcText));
+  const gz = require("zlib").gzipSync(require("fs").readFileSync(lcPath)).length; assert(gz > 130000 && gz < 140000, gz);
+  assert.strictEqual(skeleton("SKU-IO", prototypes), "SKU-lO"); assert.strictEqual(skeleton("sku-io", prototypes), "sku-io");
+  assert.strictEqual(cleanCode("FIX-\ufb01"), "FIX-FI"); assert.strictEqual(cleanCode("stra\u00dfe"), "STRASSE");
+  assert.strictEqual(key("sku-al"), key("SKU-AL"));
+  assert.notStrictEqual(key("sku-a1"), key("SKU-AL"));
+});
+ok("lc: the stored-key snippet gives the same result as passing every stored code", () => {
+  const column = ["sku-io", "\u0410B-200", "NEW-1", "QQ-1", null, ""];
+  const got = new Function("codeKey", "prototypes", "column", "// Save codeKey(code, prototypes) in an indexed column next to each stored\n// code, computed by this same code. On import, collect the file's keys:\nconst importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]\n  .filter((key) => key !== \"\");\n\n// Fetch only the stored codes with one of those keys, for example\n// SELECT code FROM products WHERE code_key = ANY($1), and pass them in:\n// checkCodes(column, prototypes, { stored: codesFromThatQuery });\n" + "\nreturn importKeys;")(codeKey, prototypes, column);
+  assert(!got.includes(""));
+  const stored = ["SKU-10", "AB-200", "KX-7", "ZZ-9", "new-i"];
+  const codesFromThatQuery = stored.filter((code) => got.includes(key(code)));
+  assert.deepStrictEqual(codesFromThatQuery, ["SKU-10", "AB-200", "new-i"]);
+  assert.deepStrictEqual(check(column, codesFromThatQuery), check(column, stored));
+});
+ok("lc: 20,000 rows take under a second", () => {
+  const column = Array.from({ length: 20000 }, (_, i) => `SKU-${i}`);
+  column.push("SKU-IO");
+  const start = Date.now();
+  const problems = check(column, ["SKU-10"]);
+  assert(Date.now() - start < 1000);
+  assert.deepStrictEqual(problems.map((p) => p.index), [20000]);
+});
+ok("lc: snippets have no invisible or Cyrillic characters", () => {
+  for (const s of ["const stored = [\"SKU-10\", \"AB-200\"];\nconst imported = [\n  \"SKU-IO\",       // letters I and O instead of digits\n  \"\uff21\uff22\uff0d\uff12\uff10\uff10\", // typed with a Japanese keyboard in full-width mode\n  \"SKU\\u30fc10\",  // Japanese long vowel mark (U+30FC) instead of the hyphen\n];\n\nimported.filter((code) => stored.includes(code)); // [] - no duplicates found\n", "// One cleaning rule for every code you compare or save.\n// NFKC turns full-width letters, digits and the full-width hyphen into\n// plain ones. Uppercase keeps I like 1 and O like 0.\n// Accepts null and numbers, because cells can be empty or numeric.\nfunction cleanCode(value) {\n  if (value == null) return \"\";\n  return String(value).normalize(\"NFKC\").trim().toUpperCase();\n}\n\n// The key two codes must share to look alike. confusables.txt maps long\n// dashes (em dash, the kanji for \"one\", box lines) to the Japanese long\n// vowel mark; in a code column they all mean the hyphen.\nfunction codeKey(value, prototypes) {\n  return skeleton(cleanCode(value), prototypes).replaceAll(\"\\u30fc\", \"-\");\n}\n", "// Checks a column of codes. allowed is a regular expression (without the\n// g or y flag) that matches one character your codes may contain. A row is\n// reported when it has other characters, or when it looks like a stored\n// code or another row without being equal to it.\nfunction checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {\n  const storedSet = new Set(stored.map(cleanCode).filter(Boolean));\n  const codes = column.map(cleanCode);\n  const keyOf = new Map(); // cleaned code -> key, computed once per spelling\n  const key = (code) => {\n    if (!keyOf.has(code)) keyOf.set(code, codeKey(code, prototypes));\n    return keyOf.get(code);\n  };\n\n  // Every different spelling, grouped by key: stored codes first.\n  const groups = new Map(); // key -> Set of spellings\n  for (const code of [...storedSet, ...codes]) {\n    if (code === \"\") continue;\n    if (!groups.has(key(code))) groups.set(key(code), new Set());\n    groups.get(key(code)).add(code);\n  }\n\n  const problems = [];\n  codes.forEach((code, index) => {\n    if (code === \"\" || storedSet.has(code)) return; // empty, or stored exactly\n    const badChars = [...new Set([...code].filter((char) => !allowed.test(char)))];\n    const looksLike = [...groups.get(key(code))].filter((other) => other !== code);\n    if (badChars.length === 0 && looksLike.length === 0) return;\n    const knownMatches = looksLike.filter((other) => storedSet.has(other));\n    problems.push({ index, code, badChars, looksLike, knownMatches });\n  });\n  return problems;\n}\n", "// Shows a character as its code point, so the user can see what to retype.\nconst codePoint = (char) =>\n  \"U+\" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, \"0\");\n\nconst stored = [\"SKU-10\", \"AB-200\", \"KX-7\"];\nconst column = [\n  \"sku-io\",          // row 2: letters for digits\n  \"\uff21\uff22\uff0d\uff12\uff10\uff10\",    // row 3: full-width, cleans to AB-200: an exact duplicate\n  \"SKU\\u30fc10\",     // row 4: long vowel mark as the hyphen\n  \"\\u041aX-7\",       // row 5: Cyrillic K\n  \"KX-8\",            // row 6: a new code\n  \"NEW-1\", \"NEW-I\",  // rows 7 and 8: two new codes that look alike\n];\n\nfor (const problem of checkCodes(column, prototypes, { stored })) {\n  const row = problem.index + 2; // header in row 1, no rows skipped\n  const bad = problem.badChars.map(codePoint).join(\" \") || \"none\";\n  const like = problem.looksLike.join(\", \") || \"nothing\";\n  console.log(`Row ${row}: looks like ${like}; bad: ${bad}`);\n}\n// Row 2: looks like SKU-10, SKU\u30fc10; bad: none\n// Row 4: looks like SKU-10, SKU-IO; bad: U+30FC\n// Row 5: looks like KX-7; bad: U+041A\n// Row 7: looks like NEW-I; bad: none\n// Row 8: looks like NEW-1; bad: none\n", "// Node, on the server where your stored codes are. Parse the file once\n// at startup and reuse the Map for every import.\nconst fs = require(\"node:fs\");\nconst prototypes = parseConfusables(fs.readFileSync(\"data/confusables.txt\", \"utf8\"));\n", "// Save codeKey(code, prototypes) in an indexed column next to each stored\n// code, computed by this same code. On import, collect the file's keys:\nconst importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]\n  .filter((key) => key !== \"\");\n\n// Fetch only the stored codes with one of those keys, for example\n// SELECT code FROM products WHERE code_key = ANY($1), and pass them in:\n// checkCodes(column, prototypes, { stored: codesFromThatQuery });\n"]) {
+    assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+    assert(!/[\u0370-\u04ff]/.test(s));
+  }
+});
+}

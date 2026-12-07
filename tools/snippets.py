@@ -1795,3 +1795,107 @@ const importKeys = [...new Set(column.map((email) => emailKey(email, prototypes)
 // (for example WHERE email_key = ANY($1)), then pass them as stored:
 // findLookalikeEmails(column, prototypes, storedMatches);
 '''
+
+LC_PROBLEM = r'''const stored = ["SKU-10", "AB-200"];
+const imported = [
+  "SKU-IO",       // letters I and O instead of digits
+  "ＡＢ－２００", // typed with a Japanese keyboard in full-width mode
+  "SKU\u30fc10",  // Japanese long vowel mark (U+30FC) instead of the hyphen
+];
+
+imported.filter((code) => stored.includes(code)); // [] - no duplicates found
+'''
+
+LC_CLEAN = r'''// One cleaning rule for every code you compare or save.
+// NFKC turns full-width letters, digits and the full-width hyphen into
+// plain ones. Uppercase keeps I like 1 and O like 0.
+// Accepts null and numbers, because cells can be empty or numeric.
+function cleanCode(value) {
+  if (value == null) return "";
+  return String(value).normalize("NFKC").trim().toUpperCase();
+}
+
+// The key two codes must share to look alike. confusables.txt maps long
+// dashes (em dash, the kanji for "one", box lines) to the Japanese long
+// vowel mark; in a code column they all mean the hyphen.
+function codeKey(value, prototypes) {
+  return skeleton(cleanCode(value), prototypes).replaceAll("\u30fc", "-");
+}
+'''
+
+LC_FIND = r'''// Checks a column of codes. allowed is a regular expression (without the
+// g or y flag) that matches one character your codes may contain. A row is
+// reported when it has other characters, or when it looks like a stored
+// code or another row without being equal to it.
+function checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {
+  const storedSet = new Set(stored.map(cleanCode).filter(Boolean));
+  const codes = column.map(cleanCode);
+  const keyOf = new Map(); // cleaned code -> key, computed once per spelling
+  const key = (code) => {
+    if (!keyOf.has(code)) keyOf.set(code, codeKey(code, prototypes));
+    return keyOf.get(code);
+  };
+
+  // Every different spelling, grouped by key: stored codes first.
+  const groups = new Map(); // key -> Set of spellings
+  for (const code of [...storedSet, ...codes]) {
+    if (code === "") continue;
+    if (!groups.has(key(code))) groups.set(key(code), new Set());
+    groups.get(key(code)).add(code);
+  }
+
+  const problems = [];
+  codes.forEach((code, index) => {
+    if (code === "" || storedSet.has(code)) return; // empty, or stored exactly
+    const badChars = [...new Set([...code].filter((char) => !allowed.test(char)))];
+    const looksLike = [...groups.get(key(code))].filter((other) => other !== code);
+    if (badChars.length === 0 && looksLike.length === 0) return;
+    const knownMatches = looksLike.filter((other) => storedSet.has(other));
+    problems.push({ index, code, badChars, looksLike, knownMatches });
+  });
+  return problems;
+}
+'''
+
+LC_EXAMPLE = r'''// Shows a character as its code point, so the user can see what to retype.
+const codePoint = (char) =>
+  "U+" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+
+const stored = ["SKU-10", "AB-200", "KX-7"];
+const column = [
+  "sku-io",          // row 2: letters for digits
+  "ＡＢ－２００",    // row 3: full-width, cleans to AB-200: an exact duplicate
+  "SKU\u30fc10",     // row 4: long vowel mark as the hyphen
+  "\u041aX-7",       // row 5: Cyrillic K
+  "KX-8",            // row 6: a new code
+  "NEW-1", "NEW-I",  // rows 7 and 8: two new codes that look alike
+];
+
+for (const problem of checkCodes(column, prototypes, { stored })) {
+  const row = problem.index + 2; // header in row 1, no rows skipped
+  const bad = problem.badChars.map(codePoint).join(" ") || "none";
+  const like = problem.looksLike.join(", ") || "nothing";
+  console.log(`Row ${row}: looks like ${like}; bad: ${bad}`);
+}
+// Row 2: looks like SKU-10, SKUー10; bad: none
+// Row 4: looks like SKU-10, SKU-IO; bad: U+30FC
+// Row 5: looks like KX-7; bad: U+041A
+// Row 7: looks like NEW-I; bad: none
+// Row 8: looks like NEW-1; bad: none
+'''
+
+LC_LOAD = r'''// Node, on the server where your stored codes are. Parse the file once
+// at startup and reuse the Map for every import.
+const fs = require("node:fs");
+const prototypes = parseConfusables(fs.readFileSync("data/confusables.txt", "utf8"));
+'''
+
+LC_STORED = r'''// Save codeKey(code, prototypes) in an indexed column next to each stored
+// code, computed by this same code. On import, collect the file's keys:
+const importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]
+  .filter((key) => key !== "");
+
+// Fetch only the stored codes with one of those keys, for example
+// SELECT code FROM products WHERE code_key = ANY($1), and pass them in:
+// checkCodes(column, prototypes, { stored: codesFromThatQuery });
+'''
