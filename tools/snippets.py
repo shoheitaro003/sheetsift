@@ -1823,11 +1823,14 @@ function codeKey(value, prototypes) {
 }
 '''
 
-LC_FIND = r'''// Checks a column of codes. allowed is a regular expression (without the
-// g or y flag) that matches one character your codes may contain. A row is
-// reported when it has other characters, or when it looks like a stored
-// code or another row without being equal to it.
+LC_FIND = r'''// Checks a column of codes. allowed is a regular expression that matches
+// one character your codes may contain. A row is reported when it has other
+// characters, or when it looks like a stored code or another row without
+// being equal to it.
 function checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {
+  if (allowed.global || allowed.sticky) {
+    throw new Error("allowed must not use the g or y flag");
+  }
   const storedSet = new Set(stored.map(cleanCode).filter(Boolean));
   const codes = column.map(cleanCode);
   const keyOf = new Map(); // cleaned code -> key, computed once per spelling
@@ -1871,17 +1874,21 @@ const column = [
   "NEW-1", "NEW-I",  // rows 7 and 8: two new codes that look alike
 ];
 
-for (const problem of checkCodes(column, prototypes, { stored })) {
-  const row = problem.index + 2; // header in row 1, no rows skipped
-  const bad = problem.badChars.map(codePoint).join(" ") || "none";
-  const like = problem.looksLike.join(", ") || "nothing";
-  console.log(`Row ${row}: looks like ${like}; bad: ${bad}`);
+for (const { index, badChars, looksLike, knownMatches } of checkCodes(column, prototypes, { stored })) {
+  const row = index + 2; // header in row 1, no rows skipped
+  const inFile = looksLike.filter((other) => !knownMatches.includes(other));
+  console.log(
+    `Row ${row} "${column[index]}":`,
+    `stored ${knownMatches.join(", ") || "none"};`,
+    `in file ${inFile.join(", ") || "none"};`,
+    `bad ${badChars.map(codePoint).join(" ") || "none"}`,
+  );
 }
-// Row 2: looks like SKU-10, SKUー10; bad: none
-// Row 4: looks like SKU-10, SKU-IO; bad: U+30FC
-// Row 5: looks like KX-7; bad: U+041A
-// Row 7: looks like NEW-I; bad: none
-// Row 8: looks like NEW-1; bad: none
+// Row 2 "sku-io": stored SKU-10; in file SKUー10; bad none
+// Row 4 "SKUー10": stored SKU-10; in file SKU-IO; bad U+30FC
+// Row 5 "КX-7": stored KX-7; in file none; bad U+041A
+// Row 7 "NEW-1": stored none; in file NEW-I; bad none
+// Row 8 "NEW-I": stored none; in file NEW-1; bad none
 '''
 
 LC_LOAD = r'''// Node, on the server where your stored codes are. Parse the file once
@@ -1890,12 +1897,16 @@ const fs = require("node:fs");
 const prototypes = parseConfusables(fs.readFileSync("data/confusables.txt", "utf8"));
 '''
 
-LC_STORED = r'''// Save codeKey(code, prototypes) in an indexed column next to each stored
-// code, computed by this same code. On import, collect the file's keys:
-const importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]
-  .filter((key) => key !== "");
+LC_STORED = r'''// Save codeKey(code, prototypes) in an indexed code_key column next to each
+// stored code. findCodesByKeys is your query, for example
+// SELECT code FROM products WHERE code_key = ANY($1)
+async function storedCodesFor(column, prototypes, findCodesByKeys) {
+  const importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]
+    .filter((key) => key !== "");
+  return importKeys.length === 0 ? [] : findCodesByKeys(importKeys);
+}
 
-// Fetch only the stored codes with one of those keys, for example
-// SELECT code FROM products WHERE code_key = ANY($1), and pass them in:
-// checkCodes(column, prototypes, { stored: codesFromThatQuery });
+// On import:
+// const stored = await storedCodesFor(column, prototypes, findCodesByKeys);
+// const problems = checkCodes(column, prototypes, { stored });
 '''

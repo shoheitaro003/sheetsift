@@ -2099,7 +2099,7 @@ def _lc_rows(cls, attrs):
     return rows
 _lc_dashes = _lc_rows("lcd", "v")
 _lc_matches = _lc_rows("lcm", "ab")
-assert len(_lc_dashes) == 10 and len(_lc_matches) == 10, (len(_lc_dashes), len(_lc_matches))
+assert len(_lc_dashes) == 5 and len(_lc_matches) == 10, (len(_lc_dashes), len(_lc_matches))
 LC_TESTS = r"""
 // --- blog/find-lookalike-duplicate-product-codes-javascript ---
 {
@@ -2129,7 +2129,10 @@ ok("lc: numbers, sticky regexes and characters newer than the engine", () => {
   const unknown = [...prototypes.keys()].filter((c) => /\p{Cn}/u.test(c));
   assert(unknown.length > 0);
   for (const c of unknown) assert.deepStrictEqual(checkCodes(["A" + c], prototypes)[0].badChars, [c]);
-  assert(%%LC_FIND_JSON%%.includes("without the\n// g or y flag"));
+  // g and y flags are refused, because test() would then depend on lastIndex.
+  for (const flags of ["g", "y", "gu"]) assert.throws(() => checkCodes(["A"], prototypes, { allowed: new RegExp("[A-Z]", flags) }), /must not use the g or y flag/);
+  const sticky = /[A-Z]/g; assert.strictEqual(sticky.test("A"), true); assert.strictEqual(sticky.test("A"), false);
+  assert.deepStrictEqual(checkCodes(["A"], prototypes, { allowed: /[A-Z]/u }), []);
 });
 ok("lc: the problem lines give what the comment says", () => {
   const src = %%LC_PROBLEM_JSON%%;
@@ -2145,6 +2148,7 @@ ok("lc: the mappings the post states", () => {
   assert.strictEqual(prototypes.get("\u4e00"), "\u30fc");
   const toLong = [...prototypes].filter(([, p]) => p === "\u30fc").map(([c]) => c);
   assert.strictEqual(toLong.length, 16);
+  assert.deepStrictEqual(toLong.map(hex).sort(), ["U+FF0D", "U+2014", "U+2015", "U+1104B", "U+2500", "U+2501", "U+31D0", "U+FF70", "U+A7F7", "U+1BC7", "U+1173", "U+3161", "U+FFDA", "U+4E00", "U+2F00", "U+3192"].sort());
   assert(toLong.includes("\u3161")); // Korean
   assert.strictEqual(skeleton("SKU-10", prototypes), "SKU-lO");
   assert.strictEqual(key("sku-io"), key("SKU-10"));
@@ -2184,7 +2188,7 @@ ok("lc: cleanCode", () => {
 ok("lc: the example prints what its comments say", () => {
   const src = %%LC_EXAMPLE_JSON%%;
   const logs = [];
-  new Function("prototypes", "checkCodes", "console", src)(prototypes, checkCodes, { log: (line) => logs.push(line) });
+  new Function("prototypes", "checkCodes", "console", src)(prototypes, checkCodes, { log: (...parts) => logs.push(parts.join(" ")) });
   const expected = src.split("\n").filter((l) => /^\/\/ Row /.test(l)).map((l) => l.slice(3));
   assert.strictEqual(expected.length, 5);
   assert.deepStrictEqual(logs, expected);
@@ -2236,22 +2240,46 @@ ok("lc: stored keys in an index select the same matches as passing every stored 
   assert.deepStrictEqual(check(column, storedMatches), check(column, stored));
   assert.strictEqual(check(column, stored).length, 3);
 });
+ok("lc: round-4 claims", () => {
+  // Decision table: a bad character with no known match.
+  const r = check(["\u0420X-5"], ["SKU-10", "AB-200", "KX-7"]);
+  assert.deepStrictEqual([r[0].badChars, r[0].knownMatches], [["\u0420"], []]);
+  // Five prototypes are not in NFD; the second NFD reorders their marks.
+  const notNfd = new Set([...prototypes.values()].filter((p) => p.normalize("NFD") !== p));
+  assert.strictEqual(notNfd.size, 5);
+  for (const c of [...prototypes.keys()]) { const s = skeleton(c, prototypes); assert.strictEqual(s, s.normalize("NFD")); }
+  // badChars come from the cleaned code; two-letter lookalikes are lost by uppercasing.
+  assert.deepStrictEqual(check(["\u0440x-5"], [])[0].badChars, ["\u0420"]);
+  assert.strictEqual(prototypes.get("rn"), undefined); // keys are single characters
+  assert.strictEqual(skeleton("rn", prototypes), skeleton("m", prototypes));
+  assert.strictEqual(prototypes.get("m"), "rn");
+  assert.notStrictEqual(key("RN1"), key("M1"));
+  assert.notStrictEqual(key("Ab-1"), "Ab-1".normalize("NFD")); assert.strictEqual(key("Ab-1"), key("AB-1"));
+  // License line and date from the header.
+  assert(/^# Date: 2026-08-06/m.test(lcText));
+  assert(lcText.includes("# For terms of use and license, see https://www.unicode.org/terms_of_use.html"));
+});
 ok("lc: round-2 claims", () => {
   assert(/^0410 ;\t0041 ;\tMA\t/m.test(lcText));
-  const gz = require("zlib").gzipSync(require("fs").readFileSync(lcPath)).length; assert(gz > 130000 && gz < 140000, gz);
+  const gz = require("zlib").gzipSync(require("fs").readFileSync(lcPath)).length; assert(gz > 135000 && gz < 145000, gz);
   assert.strictEqual(skeleton("SKU-IO", prototypes), "SKU-lO"); assert.strictEqual(skeleton("sku-io", prototypes), "sku-io");
   assert.strictEqual(cleanCode("FIX-\ufb01"), "FIX-FI"); assert.strictEqual(cleanCode("stra\u00dfe"), "STRASSE");
   assert.strictEqual(key("sku-al"), key("SKU-AL"));
   assert.notStrictEqual(key("sku-a1"), key("SKU-AL"));
 });
-ok("lc: the stored-key snippet gives the same result as passing every stored code", () => {
+ok("lc: the stored-key snippet gives the same result as passing every stored code", async () => {
   const column = ["sku-io", "\u0410B-200", "NEW-1", "QQ-1", null, ""];
-  const got = new Function("codeKey", "prototypes", "column", %%LC_STORED_JSON%% + "\nreturn importKeys;")(codeKey, prototypes, column);
-  assert(!got.includes(""));
+  const storedCodesFor = new Function("codeKey", %%LC_STORED_JSON%% + "\nreturn storedCodesFor;")(codeKey);
   const stored = ["SKU-10", "AB-200", "KX-7", "ZZ-9", "new-i"];
-  const codesFromThatQuery = stored.filter((code) => got.includes(key(code)));
-  assert.deepStrictEqual(codesFromThatQuery, ["SKU-10", "AB-200", "new-i"]);
-  assert.deepStrictEqual(check(column, codesFromThatQuery), check(column, stored));
+  const rows = stored.map((code) => ({ code, code_key: key(code) }));
+  const seen = [];
+  const findCodesByKeys = async (keys) => { seen.push(keys); return rows.filter((r) => keys.includes(r.code_key)).map((r) => r.code); };
+  const got = await storedCodesFor(column, prototypes, findCodesByKeys);
+  assert(!seen[0].includes(""));
+  assert.deepStrictEqual(got, ["SKU-10", "AB-200", "new-i"]);
+  assert.deepStrictEqual(check(column, got), check(column, stored));
+  // An empty column runs no query.
+  assert.deepStrictEqual(await storedCodesFor([null, ""], prototypes, findCodesByKeys), []); assert.strictEqual(seen.length, 1);
 });
 ok("lc: 20,000 rows take under a second", () => {
   const column = Array.from({ length: 20000 }, (_, i) => `SKU-${i}`);
@@ -2264,7 +2292,8 @@ ok("lc: 20,000 rows take under a second", () => {
 ok("lc: snippets have no invisible or Cyrillic characters", () => {
   for (const s of %%LC_ALL_JSON%%) {
     assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
-    assert(!/[\u0370-\u04ff]/.test(s));
+    // Cyrillic only in printed output, where it shows what the user typed.
+    assert(!/[\u0370-\u04ff]/.test(s.split("\n").filter((line) => !line.startsWith("// Row ")).join("\n")));
   }
 });
 }
