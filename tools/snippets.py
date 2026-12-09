@@ -1795,3 +1795,108 @@ const importKeys = [...new Set(column.map((email) => emailKey(email, prototypes)
 // (for example WHERE email_key = ANY($1)), then pass them as stored:
 // findLookalikeEmails(column, prototypes, storedMatches);
 '''
+
+ND_PROBLEM = r'''const stored = ["AB-200", "SKU-10"];
+const imported = [
+  "AB\u2013200",  // en dash
+  "AB\u2212200",  // minus sign
+  "SKU\u30fc10",  // Japanese long vowel mark
+];
+
+imported.filter((code) => stored.includes(code)); // [] - none match
+'''
+
+ND_FUNCTION = r'''// Characters that mean the hyphen wherever they appear in a code.
+const ALWAYS_HYPHEN = new Set([
+  "\u2010", // hyphen
+  "\u2011", // non-breaking hyphen
+  "\u2012", // figure dash
+  "\u2013", // en dash
+  "\u2014", // em dash
+  "\u2015", // horizontal bar
+  "\u2212", // minus sign
+  "\u207b", // superscript minus
+  "\u208b", // subscript minus
+  "\ufe31", // vertical em dash (NFKC gives the em dash)
+  "\ufe32", // vertical en dash (NFKC gives the en dash)
+  "\ufe58", // small em dash
+  "\ufe63", // small hyphen-minus
+  "\uff0d", // full-width hyphen-minus
+]);
+
+// Letters that look like a dash. They mean the hyphen only between two
+// ASCII letters or digits; elsewhere they are part of a Japanese word.
+const HYPHEN_BETWEEN_ASCII = new Set([
+  "\u30fc", // long vowel mark (katakana-hiragana prolonged sound mark)
+  "\uff70", // its half-width form
+]);
+
+const isAsciiAlnum = (char) => /^[A-Za-z0-9]$/.test(char ?? "");
+const codePoint = (char) =>
+  "U+" + char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+
+// Returns the code with lookalike dashes replaced by "-", the code points
+// it replaced, and dash-like characters it left alone for a person to check.
+function normalizeDashes(code) {
+  const chars = [...String(code ?? "")]; // split by code point, not UTF-16 unit
+  const replaced = new Set();
+  const unsure = new Set();
+  const result = chars.map((char, i) => {
+    if (ALWAYS_HYPHEN.has(char)) {
+      replaced.add(codePoint(char));
+      return "-";
+    }
+    if (HYPHEN_BETWEEN_ASCII.has(char)) {
+      const before = isAsciiAlnum(chars[i - 1]);
+      const after = isAsciiAlnum(chars[i + 1]);
+      if (before && after) {
+        replaced.add(codePoint(char));
+        return "-";
+      }
+      if (before || after) unsure.add(codePoint(char)); // "SKU\u30fc" or "\u30fcSKU"
+      return char;
+    }
+    if (char !== "-" && /\p{Dash}/u.test(char)) unsure.add(codePoint(char));
+    return char;
+  });
+  return { code: result.join(""), replaced: [...replaced], unsure: [...unsure] };
+}
+'''
+
+ND_USE = r'''// Your code format, checked after the dashes are fixed.
+const CODE_PATTERN = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;
+
+function checkCodeCell(value) {
+  const typed = String(value ?? "").trim();
+  // NFKC first: it turns full-width letters and digits into ASCII,
+  // so a long vowel mark between them has ASCII neighbours.
+  const { code, unsure } = normalizeDashes(typed.normalize("NFKC"));
+  if (unsure.length > 0) return { error: `unclear dash ${unsure.join(" ")}` };
+  if (!CODE_PATTERN.test(code)) return { error: "not a valid code" };
+  // Compare with what the user typed, so the note also covers NFKC changes.
+  const gone = [...new Set(typed)].filter((char) => !code.includes(char));
+  return { code, note: gone.length > 0 ? `replaced ${gone.map(codePoint).join(" ")}` : "" };
+}
+
+const column = [
+  "AB\u2013200",
+  "\uff33\uff2b\uff35\u30fc\uff11\uff10", // full-width letters and digits
+  "AB\u301c12",   // wave dash
+  "AB\uff5e12",   // full-width tilde
+  "SKU\u30fc",    // long vowel mark at the end
+];
+for (const value of column) console.log(JSON.stringify(checkCodeCell(value)));
+// {"code":"AB-200","note":"replaced U+2013"}
+// {"code":"SKU-10","note":"replaced U+FF33 U+FF2B U+FF35 U+30FC U+FF11 U+FF10"}
+// {"error":"unclear dash U+301C"}
+// {"error":"not a valid code"}
+// {"error":"unclear dash U+30FC"}
+'''
+
+ND_DASH_REGEX = r'''// Tempting, but wrong for codes: misses the long vowel mark,
+// and turns a wave dash into a hyphen without asking.
+const naive = (code) => code.replace(/\p{Dash}/gu, "-");
+
+naive("SKU\u30fc10"); // "SKU\u30fc10" - unchanged
+naive("AB\u301c12");  // "AB-12"
+'''

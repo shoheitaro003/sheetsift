@@ -2087,4 +2087,149 @@ LE_TESTS = LE_TESTS.replace("%%LE_TABLE_JSON%%", _json.dumps(_le_table))
 LE_TESTS = LE_TESTS.replace("%%LE_ALL_JSON%%", _json.dumps([globals()[k] for k in _le_names]))
 assert "%%" not in LE_TESTS
 out += LE_TESTS
+
+# --- blog/normalize-unicode-dashes-hyphen-javascript ---
+_nd_names = ["ND_PROBLEM", "ND_DASH_REGEX", "ND_FUNCTION", "ND_USE"]
+_nd_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/normalize-unicode-dashes-hyphen-javascript.html")).read()
+_nd_table = []
+for _v, _row in _re.findall(r'<tr class="nd" data-v="([^"]*)">(.*?)</tr>', _nd_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    _ch = _v.encode().decode("unicode_escape")
+    assert _cells[0] == _ch, (_v, _cells[0])
+    _cp, _nm = _cells[1].split(" ", 1)
+    assert _cp == "U+%04X" % ord(_ch), _cells[1]
+    # Names in the table are checked against Python's Unicode database (lowercase, "full-width"/"half-width" spelled out, kanji described).
+    _real = _ud.name(_ch).lower()
+    _expect = {"ー": "katakana-hiragana prolonged sound mark", "ｰ": "halfwidth katakana-hiragana prolonged sound mark", "一": "cjk unified ideograph-4e00"}
+    _ok = {"ー": "long vowel mark", "ｰ": "half-width long vowel mark", "一": 'kanji "one"', "－": "full-width hyphen-minus", "～": "full-width tilde"}
+    if _ch in _expect: assert _real == _expect[_ch], _real
+    if _ch in _ok: assert _nm == _ok[_ch], _nm
+    else: assert _nm == _real, (_nm, _real)
+    _nd_table.append([_ch, _cells])
+assert len(_nd_table) == 13, len(_nd_table)
+assert _ud.name("－") == "FULLWIDTH HYPHEN-MINUS"
+ND_TESTS = r"""
+// --- blog/normalize-unicode-dashes-hyphen-javascript ---
+{
+%%ND_FUNCTION%%
+const ndUse = (fn) => new Function("normalizeDashes", "codePoint", %%ND_USE_JSON%%.replace(/\nconst column[\s\S]*$/, "\nreturn checkCodeCell;"))(fn, codePoint);
+const checkCodeCell = ndUse(normalizeDashes);
+const hex = (s) => [...s].map((c) => "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")).join(" ");
+
+ok("nd: the problem lines give what the comment says", () => {
+  const src = %%ND_PROBLEM_JSON%%;
+  assert.deepStrictEqual(new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))(), []);
+  for (const code of ["AB–200", "AB−200", "SKUー10"]) assert.strictEqual(normalizeDashes(code).code === "AB-200" || normalizeDashes(code).code === "SKU-10", true);
+});
+ok("nd: the naive \\p{Dash} replace does what the post says", () => {
+  const naive = new Function(%%ND_DASH_REGEX_JSON%%.split("\n\nnaive(")[0] + "\nreturn naive;")();
+  assert.strictEqual(naive("SKUー10"), "SKUー10");
+  assert.strictEqual(naive("AB〜12"), "AB-12");
+  assert(%%ND_DASH_REGEX_JSON%%.includes('naive("SKU\\u30fc10"); // "SKU\\u30fc10" - unchanged'));
+  assert(%%ND_DASH_REGEX_JSON%%.includes('naive("AB\\u301c12");  // "AB-12"'));
+});
+ok("nd: every table row matches the code", () => {
+  for (const [ch, [, , dash, nfkc, nd]] of %%ND_TABLE_JSON%%) {
+    assert.strictEqual(/\p{Dash}/u.test(ch) ? "yes" : "no", dash, hex(ch));
+    const n = ch.normalize("NFKC");
+    assert.strictEqual(n === ch ? "unchanged" : n < "\x7f" ? hex(n) + " (" + n + ")" : hex(n), nfkc, hex(ch));
+    const mid = normalizeDashes("AB" + ch + "12");
+    const end = normalizeDashes("AB" + ch);
+    let got;
+    if (mid.code === "AB-12" && end.code === "AB-") got = "-";
+    else if (mid.code === "AB-12" && end.code === "AB" + ch && end.unsure.length === 1 && normalizeDashes("コ" + ch + "ヒ").code === "コ" + ch + "ヒ" && normalizeDashes("コ" + ch + "ヒ").unsure.length === 0) got = "- between ASCII letters or digits";
+    else if (mid.code === "AB" + ch + "12" && mid.unsure.length === 1 && mid.replaced.length === 0) got = "flagged";
+    else if (mid.code === "AB" + ch + "12" && mid.unsure.length === 0 && mid.replaced.length === 0) got = "unchanged";
+    assert.strictEqual(got, nd, hex(ch));
+  }
+});
+ok("nd: the three groups and the Unicode facts the post states", () => {
+  assert.strictEqual(process.versions.unicode, "17.0");
+  for (const ch of HYPHEN_BETWEEN_ASCII) assert(/\p{L}/u.test(ch) && !/\p{Dash}/u.test(ch), hex(ch));
+  assert(/\p{scx=Hira}/u.test("ー") && /\p{scx=Kana}/u.test("ー") && /\p{scx=Kana}/u.test("ｰ"));
+  assert(/\p{L}/u.test("一") && !/\p{Dash}/u.test("一") && !/\p{Dash}/u.test("～") && "～".normalize("NFKC") === "~" && !/\p{Dash}/u.test("\u00ad"));
+  assert.deepStrictEqual(normalizeDashes("AB一12"), { code: "AB一12", replaced: [], unsure: [] });
+  for (const ch of ALWAYS_HYPHEN) assert(/\p{Dash}/u.test(ch), hex(ch));
+  assert.strictEqual("ｰ".normalize("NFKC"), "ー");
+  assert.strictEqual("‑".normalize("NFKC"), "‐");
+  // Every \p{Dash} character in Node 22 is either replaced or flagged.
+  for (let c = 0; c <= 0x10ffff; c++) {
+    if (c >= 0xd800 && c <= 0xdfff) continue;
+    const ch = String.fromCodePoint(c);
+    if (!/\p{Dash}/u.test(ch) || ch === "-") continue;
+    const r = normalizeDashes("A" + ch + "1");
+    assert(r.replaced.length + r.unsure.length === 1, hex(ch));
+    // Same decision before and after NFKC, so step 1 alone and step 2 agree.
+    const k = normalizeDashes("A" + ch.normalize("NFKC") + "1");
+    assert.strictEqual(r.replaced.length, k.replaced.length + (ch.normalize("NFKC") === "-" ? 1 : 0), hex(ch));
+  }
+});
+ok("nd: edge cases", () => {
+  assert.deepStrictEqual(normalizeDashes("コーヒー-01"), { code: "コーヒー-01", replaced: [], unsure: [] });
+  assert.deepStrictEqual(normalizeDashes("第一"), { code: "第一", replaced: [], unsure: [] });
+  assert.deepStrictEqual(normalizeDashes("SKUー"), { code: "SKUー", replaced: [], unsure: ["U+30FC"] });
+  assert.deepStrictEqual(normalizeDashes("ーSKU"), { code: "ーSKU", replaced: [], unsure: ["U+30FC"] });
+  assert.deepStrictEqual(normalizeDashes("SKUーー10").unsure, ["U+30FC"]);
+  assert.deepStrictEqual(normalizeDashes("ＳＫＵー１０"), { code: "ＳＫＵー１０", replaced: [], unsure: [] });
+  assert.deepStrictEqual(normalizeDashes("ＳＫＵー１０".normalize("NFKC")).code, "SKU-10");
+  assert.deepStrictEqual(normalizeDashes("A–B–C−D"), { code: "A-B-C-D", replaced: ["U+2013", "U+2212"], unsure: [] });
+  assert.deepStrictEqual(normalizeDashes(null), { code: "", replaced: [], unsure: [] });
+  assert.deepStrictEqual(normalizeDashes(undefined).code, "");
+  assert.deepStrictEqual(normalizeDashes(123).code, "123");
+  assert.deepStrictEqual(normalizeDashes("-5").code, "-5");
+  // An emoji (two UTF-16 units) next to the mark is one neighbour, not ASCII.
+  assert.deepStrictEqual(normalizeDashes("Aー😀").unsure, ["U+30FC"]);
+  assert.strictEqual(normalizeDashes("😀–😀").code, "😀-😀");
+  // Only dashes change.
+  assert.strictEqual(normalizeDashes("Ａb C​").code, "Ａb C​");
+});
+ok("nd: checkCodeCell example prints what the comments say", () => {
+  const src = %%ND_USE_JSON%%;
+  const lines = [];
+  new Function("normalizeDashes", "codePoint", "console", src)(normalizeDashes, codePoint, { log: (s) => lines.push(s) });
+  const want = src.split("\n").filter((l) => l.startsWith("// {")).map((l) => l.slice(3));
+  assert.strictEqual(want.length, 5);
+  assert.deepStrictEqual(lines, want);
+});
+ok("nd: checkCodeCell rejects what it must", () => {
+  assert.deepStrictEqual(checkCodeCell("AB--200"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell("-AB"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell("AB––200"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell(""), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell(null), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell("AB 200"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell(" AB200 "), { code: "AB200", note: "" });
+  assert.deepStrictEqual(checkCodeCell("AB⸺1"), { error: "unclear dash U+2E3A" });
+  assert.deepStrictEqual(checkCodeCell("ＡＢ－２"), { code: "AB-2", note: "replaced U+FF21 U+FF22 U+FF0D U+FF12" });
+  assert.deepStrictEqual(checkCodeCell("ABｰ12"), { code: "AB-12", note: "replaced U+FF70" });
+  assert.deepStrictEqual(checkCodeCell("ab\u2011c"), { code: "ab-c", note: "replaced U+2011" });
+  assert.deepStrictEqual(checkCodeCell("AB-\u2460"), { code: "AB-1", note: "replaced U+2460" });
+  assert.deepStrictEqual(checkCodeCell("AB\u00ad12"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell("AB一12"), { error: "not a valid code" });
+  assert.deepStrictEqual(checkCodeCell("AB\u250012"), { error: "not a valid code" });
+  assert.strictEqual(checkCodeCell("A\u2013B-C").note, "replaced U+2013");
+});
+ok("nd: same results in Chromium", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { if (process.env.CI) throw e; console.log("SKIP nd chromium (no playwright)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const inputs = ["AB–200", "SKUー10", "コーヒー-01", "AB〜12", "SKUー", "Aー😀", "AB⸺1", "ABｰ12", null, 123];
+    const got = await page.evaluate(([src, inputs]) => new Function(src + "\nreturn normalizeDashes;")()  && inputs.map((v) => new Function(src + "\nreturn normalizeDashes;")()(v)), [%%ND_FUNCTION_JSON%%, inputs]);
+    assert.deepStrictEqual(got, inputs.map(normalizeDashes));
+  } finally { await browser.close(); }
+});
+ok("nd: snippets have no invisible or non-ASCII characters", () => {
+  for (const s of %%ND_ALL_JSON%%) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+});
+}
+"""
+for _k in _nd_names:
+    ND_TESTS = ND_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    ND_TESTS = ND_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+ND_TESTS = ND_TESTS.replace("%%ND_TABLE_JSON%%", _json.dumps(_nd_table))
+ND_TESTS = ND_TESTS.replace("%%ND_ALL_JSON%%", _json.dumps([globals()[k] for k in _nd_names]))
+assert "%%" not in ND_TESTS
+out += ND_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

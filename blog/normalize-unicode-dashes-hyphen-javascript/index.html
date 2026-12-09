@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Normalize Unicode dashes to a hyphen in JavaScript | SheetSift</title>
+<meta name="description" content="En dash, minus sign, full-width hyphen, Japanese ー: tested JavaScript that turns lookalike dashes in SKUs and IDs into a hyphen and flags the rest.">
+<link rel="canonical" href="https://shoheitaro003.github.io/sheetsift/blog/normalize-unicode-dashes-hyphen-javascript/">
+<meta property="og:title" content="Normalize Unicode dashes to a hyphen in JavaScript | SheetSift">
+<meta property="og:description" content="En dash, minus sign, full-width hyphen, Japanese ー: tested JavaScript that turns lookalike dashes in SKUs and IDs into a hyphen and flags the rest.">
+<meta property="og:url" content="https://shoheitaro003.github.io/sheetsift/blog/normalize-unicode-dashes-hyphen-javascript/">
+<meta property="og:site_name" content="SheetSift">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="../../blog.css">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-12-09">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "Normalize Unicode dashes to a hyphen in JavaScript", "description": "En dash, minus sign, full-width hyphen, Japanese \u30fc: tested JavaScript that turns lookalike dashes in SKUs and IDs into a hyphen and flags the rest.", "datePublished": "2026-12-09", "dateModified": "2026-12-09", "mainEntityOfPage": "https://shoheitaro003.github.io/sheetsift/blog/normalize-unicode-dashes-hyphen-javascript/", "publisher": {"@type": "Organization", "name": "SheetSift"}}</script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="logo" href="../../"><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 9h24M9 9v16" stroke="currentColor" stroke-width="2"/><rect x="11" y="12" width="12" height="4" fill="var(--mark)"/></svg> SheetSift</a>
+  <nav class="nav"><a href="../../blog/">Blog</a><a class="btn" href="../../#try">Try the demo</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Normalize Unicode dashes to a hyphen in JavaScript</h1>
+<p class="meta"><time datetime="2026-12-09">2026-12-09</time></p>
+<p>A customer imports product codes. Your database has <code>AB-200</code>, but the file has <code>AB–200</code> with an en dash, <code>AB−200</code> with a minus sign, or <code>SKUー10</code> with the Japanese long vowel mark. They look the same on screen, but none of them equals the stored code, so your import creates new products or rejects valid rows.</p>
+<pre><code>const stored = [&quot;AB-200&quot;, &quot;SKU-10&quot;];
+const imported = [
+  &quot;AB\u2013200&quot;,  // en dash
+  &quot;AB\u2212200&quot;,  // minus sign
+  &quot;SKU\u30fc10&quot;,  // Japanese long vowel mark
+];
+
+imported.filter((code) =&gt; stored.includes(code)); // [] - none match
+</code></pre>
+<p><strong>What you get:</strong> <code>normalizeDashes(code)</code>, about 50 lines with no dependencies, that turns these characters into <code>-</code>, tells you which ones it replaced, and flags dash-like characters it cannot decide on. It changes nothing else in the code. Every result in this post is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our tests</a> (named <code>nd:</code>) in Node 22 and Chromium.</p>
+
+<h2>Why NFKC and <code>\p{Dash}</code> are not enough</h2>
+<p>NFKC, Unicode's compatibility normalization (<code>value.normalize("NFKC")</code>), turns full-width text into ASCII. Our post on <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters</a> uses it for IDs. It fixes the full-width hyphen, but leaves the en dash, the minus sign and most other dashes as they are.</p>
+<p>A regular expression with <code>\p{Dash}</code> matches characters that have Unicode's <em>Dash</em> property. Replacing them all is tempting, but it misses the long vowel mark, which does not have that property, and it silently turns characters such as the wave dash <code>〜</code> into hyphens:</p>
+<pre><code>// Tempting, but wrong for codes: misses the long vowel mark,
+// and turns a wave dash into a hyphen without asking.
+const naive = (code) =&gt; code.replace(/\p{Dash}/gu, &quot;-&quot;);
+
+naive(&quot;SKU\u30fc10&quot;); // &quot;SKU\u30fc10&quot; - unchanged
+naive(&quot;AB\u301c12&quot;);  // &quot;AB-12&quot;
+</code></pre>
+<p>The table shows what each approach does with the characters you are likely to meet. "Unchanged" means the character stays as it is; "flagged" means <code>normalizeDashes</code> leaves it and reports it in <code>unsure</code>.</p>
+<div class="table">
+<table>
+<thead><tr><th>Character</th><th>Name</th><th><code>\p{Dash}</code></th><th>NFKC gives</th><th><code>normalizeDashes</code></th></tr></thead>
+<tbody>
+<tr class="nd" data-v="\u2010"><td><code>‐</code></td><td>U+2010 hyphen</td><td>yes</td><td>unchanged</td><td>-</td></tr>
+<tr class="nd" data-v="\u2011"><td><code>‑</code></td><td>U+2011 non-breaking hyphen</td><td>yes</td><td>U+2010</td><td>-</td></tr>
+<tr class="nd" data-v="\u2013"><td><code>–</code></td><td>U+2013 en dash</td><td>yes</td><td>unchanged</td><td>-</td></tr>
+<tr class="nd" data-v="\u2014"><td><code>—</code></td><td>U+2014 em dash</td><td>yes</td><td>unchanged</td><td>-</td></tr>
+<tr class="nd" data-v="\u2212"><td><code>−</code></td><td>U+2212 minus sign</td><td>yes</td><td>unchanged</td><td>-</td></tr>
+<tr class="nd" data-v="\uff0d"><td><code>－</code></td><td>U+FF0D full-width hyphen-minus</td><td>yes</td><td>U+002D (-)</td><td>-</td></tr>
+<tr class="nd" data-v="\u30fc"><td><code>ー</code></td><td>U+30FC long vowel mark</td><td>no</td><td>unchanged</td><td>- between ASCII letters or digits</td></tr>
+<tr class="nd" data-v="\uff70"><td><code>ｰ</code></td><td>U+FF70 half-width long vowel mark</td><td>no</td><td>U+30FC</td><td>- between ASCII letters or digits</td></tr>
+<tr class="nd" data-v="\u4e00"><td><code>一</code></td><td>U+4E00 kanji "one"</td><td>no</td><td>unchanged</td><td>unchanged</td></tr>
+<tr class="nd" data-v="\u301c"><td><code>〜</code></td><td>U+301C wave dash</td><td>yes</td><td>unchanged</td><td>flagged</td></tr>
+<tr class="nd" data-v="\u2e3a"><td><code>⸺</code></td><td>U+2E3A two-em dash</td><td>yes</td><td>unchanged</td><td>flagged</td></tr>
+<tr class="nd" data-v="\uff5e"><td><code>～</code></td><td>U+FF5E full-width tilde</td><td>no</td><td>U+007E (~)</td><td>unchanged</td></tr>
+<tr class="nd" data-v="\u2500"><td><code>─</code></td><td>U+2500 box drawings light horizontal</td><td>no</td><td>unchanged</td><td>unchanged</td></tr>
+</tbody>
+</table>
+</div>
+<p>NFKC also has a trap: it turns the half-width <code>ｰ</code> into <code>ー</code> and the non-breaking hyphen into U+2010, so after NFKC you still need a step that knows those characters mean a hyphen.</p>
+
+<h2>Step 1: replace the dashes</h2>
+<p>The function sorts characters into three groups:</p>
+<ul>
+<li><strong>Always a hyphen</strong> (<code>ALWAYS_HYPHEN</code>): hyphens, dashes up to the em dash, and minus signs, each a single line with no other meaning in a code, so they are replaced wherever they appear. Longer dashes such as the two-em dash, and dashes from other scripts, are left to the third group.</li>
+<li><strong>A hyphen only between ASCII letters or digits</strong> (<code>HYPHEN_BETWEEN_ASCII</code>): the long vowel mark <code>ー</code> and its half-width form. Unicode classes them as letters (<code>\p{L}</code>) used in Japanese kana words (their script extensions are Hiragana and Katakana), so <code>コーヒー-01</code> must keep them. Between two ASCII letters or digits, as in <code>SKUー10</code>, they are not part of a Japanese word, so the function treats them as a mistyped hyphen. When only one neighbour is ASCII, as in <code>SKUー</code>, the function flags the character instead of guessing.</li>
+<li><strong>Any other character with the Dash property</strong>, such as the wave dash, is flagged: it may be a mistyped hyphen, or it may mean something else, and only the user knows which.</li>
+</ul>
+<pre><code>// Characters that mean the hyphen wherever they appear in a code.
+const ALWAYS_HYPHEN = new Set([
+  &quot;\u2010&quot;, // hyphen
+  &quot;\u2011&quot;, // non-breaking hyphen
+  &quot;\u2012&quot;, // figure dash
+  &quot;\u2013&quot;, // en dash
+  &quot;\u2014&quot;, // em dash
+  &quot;\u2015&quot;, // horizontal bar
+  &quot;\u2212&quot;, // minus sign
+  &quot;\u207b&quot;, // superscript minus
+  &quot;\u208b&quot;, // subscript minus
+  &quot;\ufe31&quot;, // vertical em dash (NFKC gives the em dash)
+  &quot;\ufe32&quot;, // vertical en dash (NFKC gives the en dash)
+  &quot;\ufe58&quot;, // small em dash
+  &quot;\ufe63&quot;, // small hyphen-minus
+  &quot;\uff0d&quot;, // full-width hyphen-minus
+]);
+
+// Letters that look like a dash. They mean the hyphen only between two
+// ASCII letters or digits; elsewhere they are part of a Japanese word.
+const HYPHEN_BETWEEN_ASCII = new Set([
+  &quot;\u30fc&quot;, // long vowel mark (katakana-hiragana prolonged sound mark)
+  &quot;\uff70&quot;, // its half-width form
+]);
+
+const isAsciiAlnum = (char) =&gt; /^[A-Za-z0-9]$/.test(char ?? &quot;&quot;);
+const codePoint = (char) =&gt;
+  &quot;U+&quot; + char.codePointAt(0).toString(16).toUpperCase().padStart(4, &quot;0&quot;);
+
+// Returns the code with lookalike dashes replaced by &quot;-&quot;, the code points
+// it replaced, and dash-like characters it left alone for a person to check.
+function normalizeDashes(code) {
+  const chars = [...String(code ?? &quot;&quot;)]; // split by code point, not UTF-16 unit
+  const replaced = new Set();
+  const unsure = new Set();
+  const result = chars.map((char, i) =&gt; {
+    if (ALWAYS_HYPHEN.has(char)) {
+      replaced.add(codePoint(char));
+      return &quot;-&quot;;
+    }
+    if (HYPHEN_BETWEEN_ASCII.has(char)) {
+      const before = isAsciiAlnum(chars[i - 1]);
+      const after = isAsciiAlnum(chars[i + 1]);
+      if (before &amp;&amp; after) {
+        replaced.add(codePoint(char));
+        return &quot;-&quot;;
+      }
+      if (before || after) unsure.add(codePoint(char)); // &quot;SKU\u30fc&quot; or &quot;\u30fcSKU&quot;
+      return char;
+    }
+    if (char !== &quot;-&quot; &amp;&amp; /\p{Dash}/u.test(char)) unsure.add(codePoint(char));
+    return char;
+  });
+  return { code: result.join(&quot;&quot;), replaced: [...replaced], unsure: [...unsure] };
+}
+</code></pre>
+<p>The code is split into code points with <code>[...string]</code>, so a neighbour is always a whole character, even next to an emoji. <code>replaced</code> and <code>unsure</code> list each code point once, in the order first seen. Code points are easier to report than the characters themselves, which look alike on screen; log <code>replaced</code> if you want to know which dashes your users' files contain. <code>null</code> and numbers are accepted, because spreadsheet cells can be empty or numeric.</p>
+
+<h2>Step 2: use it in your import</h2>
+<p>Run NFKC first. Full-width text such as <code>ＳＫＵー１０</code> has no ASCII letters next to the <code>ー</code> until NFKC turns it into <code>SKUー10</code>; called on the raw value, <code>normalizeDashes</code> leaves it alone. Then check the result against your code format, because characters that look like a dash but lack the Dash property, such as the box-drawing line <code>─</code>, the kanji <code>一</code> or the full-width tilde <code>～</code> (which NFKC turns into <code>~</code>), are not touched or flagged. The pattern rejects them.</p>
+<pre><code>// Your code format, checked after the dashes are fixed.
+const CODE_PATTERN = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;
+
+function checkCodeCell(value) {
+  const typed = String(value ?? &quot;&quot;).trim();
+  // NFKC first: it turns full-width letters and digits into ASCII,
+  // so a long vowel mark between them has ASCII neighbours.
+  const { code, unsure } = normalizeDashes(typed.normalize(&quot;NFKC&quot;));
+  if (unsure.length &gt; 0) return { error: `unclear dash ${unsure.join(&quot; &quot;)}` };
+  if (!CODE_PATTERN.test(code)) return { error: &quot;not a valid code&quot; };
+  // Compare with what the user typed, so the note also covers NFKC changes.
+  const gone = [...new Set(typed)].filter((char) =&gt; !code.includes(char));
+  return { code, note: gone.length &gt; 0 ? `replaced ${gone.map(codePoint).join(&quot; &quot;)}` : &quot;&quot; };
+}
+
+const column = [
+  &quot;AB\u2013200&quot;,
+  &quot;\uff33\uff2b\uff35\u30fc\uff11\uff10&quot;, // full-width letters and digits
+  &quot;AB\u301c12&quot;,   // wave dash
+  &quot;AB\uff5e12&quot;,   // full-width tilde
+  &quot;SKU\u30fc&quot;,    // long vowel mark at the end
+];
+for (const value of column) console.log(JSON.stringify(checkCodeCell(value)));
+// {&quot;code&quot;:&quot;AB-200&quot;,&quot;note&quot;:&quot;replaced U+2013&quot;}
+// {&quot;code&quot;:&quot;SKU-10&quot;,&quot;note&quot;:&quot;replaced U+FF33 U+FF2B U+FF35 U+30FC U+FF11 U+FF10&quot;}
+// {&quot;error&quot;:&quot;unclear dash U+301C&quot;}
+// {&quot;error&quot;:&quot;not a valid code&quot;}
+// {&quot;error&quot;:&quot;unclear dash U+30FC&quot;}
+</code></pre>
+<p><code>codePoint</code> is the helper from step 1. The note lists the characters the user typed that are no longer in the code, so it names the original character (U+2011, not the U+2010 NFKC made of it) and also covers NFKC changes such as <code>①</code> becoming <code>1</code>. A character that was replaced in one place but kept in another is not listed. Code points help when the typed and saved values look identical; for end users you can also show the typed value next to the saved one.</p>
+<p>Show the note next to the row in your import preview, so the user knows <code>AB–200</code> was saved as <code>AB-200</code>. Treat <code>unsure</code> as an error the user must fix: you cannot know whether <code>AB〜12</code> meant <code>AB-12</code>. Use the same steps when you save codes from forms and APIs, and run them once over the codes you already store, so both sides follow one rule.</p>
+<p>Change <code>CODE_PATTERN</code> to your own format. The one above accepts letters and digits in groups joined by single hyphens, so <code>AB--200</code> and <code>-AB</code> fail.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Code columns only.</strong> In names, notes and addresses an em dash or a minus sign carries meaning, and <code>ー</code> next to a Latin letter can be real text. Do not run this on free text.</li>
+<li><strong>Numbers.</strong> A minus sign in an amount column is a sign, not a separator. Parse amounts with their own rules, as in our post on <a href="../parse-european-number-formats-javascript/">European number formats</a>.</li>
+<li><strong>Soft hyphens.</strong> The soft hyphen (U+00AD) is invisible and has no Dash property, so it is not handled here; <code>CODE_PATTERN</code> rejects it. Our post on <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters</a> removes it.</li>
+<li><strong>Spaces and missing hyphens.</strong> <code>AB 200</code> and <code>AB200</code> are not dash problems. If your format ignores separators, remove them before comparing.</li>
+<li><strong>Other lookalikes.</strong> Letters for digits (<code>SKU-IO</code> for <code>SKU-10</code>) and Cyrillic letters need other checks; see our post on <a href="../detect-lookalike-cyrillic-greek-letters-javascript/">Cyrillic and Greek lookalike letters</a>.</li>
+<li><strong>Unicode version.</strong> <code>\p{Dash}</code> uses your JavaScript engine's Unicode data. Our tests ran on Node 22.23, where <code>process.versions.unicode</code> is <code>17.0</code>; check that value on your own runtime. A different engine version can match a slightly different set, so run the tests on the engines you ship to.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not run the dash check from this post.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. Normalizing dashes as shown here is not in SheetSift yet; you are free to use the functions in this post in your own code.</p>
+
+</article>
+</div></main>
+<footer><div class="wrap"><span>SheetSift · a drop-in importer for messy Excel and CSV files</span><a href="../../#waitlist">Join the waitlist</a></div>
+<div class="wrap"><small>Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>, which does not track you across sites.</small></div></footer>
+<script>
+// Page view counter (GoatCounter). Only on the public site, so local runs and tests are never counted.
+if (location.hostname === "shoheitaro003.github.io") {
+  var gc = document.createElement("script");
+  gc.async = true; gc.src = "https://gc.zgo.at/count.js";
+  gc.setAttribute("data-goatcounter", "https://sheetsift.goatcounter.com/count");
+  document.body.appendChild(gc);
+}
+</script>
+</body>
+</html>
