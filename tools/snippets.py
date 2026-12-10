@@ -1900,3 +1900,138 @@ const naive = (code) => code.replace(/\p{Dash}/gu, "-");
 naive("SKU\u30fc10"); // "SKU\u30fc10" - unchanged
 naive("AB\u301c12");  // "AB-12"
 '''
+
+LC_PROBLEM = r'''const stored = ["SKU-10", "AB-200"];
+const imported = [
+  "SKU-IO",        // letters I and O instead of the digits 1 and 0
+  "\u0410\u0412-200", // Cyrillic A and B, which look the same as the Latin ones
+  "ＡＢ－２００",  // typed in full-width mode on a Japanese keyboard
+];
+
+imported.filter((code) => stored.includes(code)); // [] - no duplicates found
+'''
+
+LC_LOAD = r'''// Node, on the server where your stored codes are. Parse the file once
+// at startup and reuse the Map for every import.
+const fs = require("node:fs");
+const path = require("node:path");
+const prototypes = parseConfusables(
+  fs.readFileSync(path.join(__dirname, "data", "confusables.txt"), "utf8"),
+);
+// In an ES module, import fs and path, and use import.meta.dirname
+// (Node 20.11 and later) in place of __dirname.
+'''
+
+LC_CLEAN = r'''// One cleaning rule for every code you compare or save.
+// NFKC turns full-width letters and digits into ASCII, normalizeDashes turns
+// en dashes, minus signs and the like into "-", and uppercase is needed
+// because confusables.txt links I to 1 and O to 0 only in uppercase.
+// Accepts null and numbers, because cells can be empty or numeric.
+function cleanCode(value) {
+  const text = String(value ?? "").normalize("NFKC").trim();
+  return [...normalizeDashes(text).code]
+    .map((char) => {
+      const upper = char.toUpperCase();
+      // Keep letters such as ß whose uppercase is two letters ("SS"),
+      // so the allowed check reports them instead of hiding them.
+      return [...upper].length === 1 ? upper : char;
+    })
+    .join("");
+}
+
+// Two codes look alike when their keys are equal. Use keys only to
+// compare; never show or save a key in place of the code.
+function codeKey(value, prototypes) {
+  return skeleton(cleanCode(value), prototypes);
+}
+'''
+
+LC_FIND = r'''// Checks a column of codes. Returns one entry per row that has a character
+// outside `allowed`, or that looks like a stored code or another row
+// without being equal to it. `allowed` is tested against each single
+// character of the cleaned (uppercase) code.
+function checkCodes(column, prototypes, { stored = [], allowed = /[A-Z0-9-]/ } = {}) {
+  if (allowed.global || allowed.sticky) {
+    // With g or y, test() starts where the last match ended.
+    throw new Error("allowed must not use the g or y flag");
+  }
+  const keyCache = new Map(); // each spelling is keyed once
+  const keyOf = (code) => {
+    if (!keyCache.has(code)) keyCache.set(code, codeKey(code, prototypes));
+    return keyCache.get(code);
+  };
+
+  const storedSet = new Set(); // stored codes, cleaned
+  const storedByKey = new Map(); // key -> stored values as you passed them
+  for (const value of new Set(stored)) {
+    const code = cleanCode(value);
+    if (code === "") continue;
+    storedSet.add(code);
+    const key = keyOf(code);
+    if (!storedByKey.has(key)) storedByKey.set(key, []);
+    storedByKey.get(key).push(value);
+  }
+
+  const codes = column.map(cleanCode);
+  const firstRows = new Map(); // key -> Map(spelling -> first row index)
+  codes.forEach((code, index) => {
+    if (code === "" || storedSet.has(code)) return;
+    const key = keyOf(code);
+    if (!firstRows.has(key)) firstRows.set(key, new Map());
+    if (!firstRows.get(key).has(code)) firstRows.get(key).set(code, index);
+  });
+
+  const problems = [];
+  codes.forEach((code, index) => {
+    if (code === "" || storedSet.has(code)) return; // empty, or stored exactly
+    const key = keyOf(code);
+    const badChars = [...new Set([...code].filter((char) => !allowed.test(char)))];
+    // A key of "" means the cell holds only invisible characters.
+    const storedMatches = key === "" ? [] : storedByKey.get(key) ?? [];
+    const rowMatches = key === "" ? [] : [...firstRows.get(key)]
+      .filter(([spelling]) => spelling !== code)
+      .map(([, row]) => row);
+    if (badChars.length + storedMatches.length + rowMatches.length === 0) return;
+    problems.push({ index, code, badChars, storedMatches, rowMatches });
+  });
+  return problems;
+}
+'''
+
+LC_EXAMPLE = r'''const stored = ["SKU-10", "AB-200", "KX-7"];
+const column = [
+  "sku-io",          // row 2: letters for digits
+  "ＡＢ－２００",    // row 3: full-width; cleans to AB-200, an exact duplicate
+  "\u041aX-7",       // row 4: Cyrillic K
+  "KX-8",            // row 5: a new code
+  "NEW-1", "NEW-I",  // rows 6 and 7: two new codes that look alike
+];
+const rowNumber = (index) => index + 2; // header in row 1, no rows skipped
+
+for (const p of checkCodes(column, prototypes, { stored })) {
+  console.log(
+    `Row ${rowNumber(p.index)} "${column[p.index]}":`,
+    `stored ${p.storedMatches.join(", ") || "none"};`,
+    `rows ${p.rowMatches.map(rowNumber).join(", ") || "none"};`,
+    `bad ${p.badChars.map(codePoint).join(" ") || "none"}`,
+  );
+}
+// Row 2 "sku-io": stored SKU-10; rows none; bad none
+// Row 4 "КX-7": stored KX-7; rows none; bad U+041A
+// Row 6 "NEW-1": stored none; rows 7; bad none
+// Row 7 "NEW-I": stored none; rows 6; bad none
+'''
+
+LC_STORED = r'''// Save codeKey(code, prototypes) in an indexed code_key column next to each
+// stored code. findCodesByKeys is your query, for example
+// SELECT code FROM products WHERE code_key = ANY($1)
+async function storedCodesFor(column, prototypes, findCodesByKeys) {
+  const importKeys = [...new Set(column.map((code) => codeKey(code, prototypes)))]
+    .filter((key) => key !== "");
+  return importKeys.length === 0 ? [] : findCodesByKeys(importKeys);
+}
+
+// On import:
+// const stored = await storedCodesFor(column, prototypes, findCodesByKeys);
+// const problems = checkCodes(column, prototypes, { stored });
+'''

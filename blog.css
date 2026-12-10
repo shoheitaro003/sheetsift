@@ -52,3 +52,6 @@ blockquote{margin:0 0 18px;padding:4px 0 4px 16px;border-left:3px solid var(--ma
 .posts p{color:var(--muted);margin:6px 0 0}
 footer{border-top:1px solid var(--rule);color:var(--muted);font-size:.85rem}
 footer .wrap{max-width:1120px;padding-block:22px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+
+details { margin: 1rem 0; }
+details > summary { cursor: pointer; font-weight: 600; }

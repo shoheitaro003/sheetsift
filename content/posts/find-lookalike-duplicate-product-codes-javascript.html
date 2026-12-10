@@ -1,0 +1,115 @@
+title: Find lookalike duplicate SKUs and product codes in JavaScript
+description: SKU-IO for SKU-10, Cyrillic letters, full-width text: tested JavaScript that finds product codes that only look like a stored code, before import.
+date: 2026-12-10
+---
+<p>A customer imports a product list. Your database has <code>SKU-10</code> and <code>AB-200</code>. The file has <code>SKU-IO</code> with the letters I and O, <code>АВ-200</code> with Cyrillic letters, and <code>ＡＢ－２００</code> typed in full-width mode on a Japanese keyboard. None of them equals a stored code, so your duplicate check creates three new products.</p>
+{{code:LC_PROBLEM}}
+<p>The code samples write Cyrillic and invisible characters as <code>\u</code> escapes, so you can see them.</p>
+<p><strong>What you get:</strong> a function, <code>checkCodes</code>, that reports a row for two reasons:</p>
+<ul>
+<li>its code <em>looks</em> like a stored code or another row without being equal to it, like <code>SKU-IO</code> and <code>SKU-10</code>;</li>
+<li>it has characters outside your code format, like the Cyrillic letters in <code>АВ-200</code>.</li>
+</ul>
+<p>Before the check, <code>ＡＢ－２００</code> is cleaned to <code>AB-200</code>, so your normal duplicate check catches it. Every result in this post is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our tests</a> (named <code>lc:</code>) in Node 22.</p>
+
+<h2>Step 1: load the lookalike data</h2>
+<p>Unicode publishes which characters look alike in <code>confusables.txt</code>, part of its security standard <a href="https://www.unicode.org/reports/tr39/tr39-34.html">UTS #39</a> (revision 34, version 18.0.0, dated 2026-08-27; read on 2026-12-10). Each line maps a character to its <em>prototype</em>, the character that stands for everything that looks like it: Cyrillic <code>А</code> maps to Latin <code>A</code>, and the digit <code>1</code> maps to the letter <code>l</code>.</p>
+<p>Keep your own copy of <a href="https://www.unicode.org/Public/18.0.0/security/confusables.txt">confusables.txt 18.0.0</a> rather than fetching it at run time, so it only changes when you decide. <code>parseConfusables</code> and <code>skeleton</code> are the same functions as in our <a href="../find-lookalike-duplicate-emails-javascript/">post on lookalike emails</a>, which explains them line by line.</p>
+{{code:LE_PARSE}}
+<p>The parser throws on any line that is not an entry, such as an HTML error page, because a half-read table would let every code pass. Load it where your stored codes are, usually the server: the file is 763&nbsp;KB, a lot to send to every browser just for this check.</p>
+{{code:LC_LOAD}}
+<p>Two strings look alike when their <em>skeletons</em> are equal. The skeleton replaces each character with its prototype and drops invisible characters such as the zero-width space. UTS #39 says a skeleton "is intended only for internal use for testing confusability of strings", so compare skeletons but never show or save one as the code.</p>
+{{code:LE_SKELETON}}
+
+<h2>Step 2: clean codes before you compare them</h2>
+<p>Product codes need their own cleaning rule. <code>cleanCode</code> does three things, in this order:</p>
+<ul>
+<li><strong>NFKC</strong> (<code>value.normalize("NFKC")</code>, Unicode's compatibility normalization) turns full-width letters and digits into ASCII, so <code>ＡＢ－２００</code> becomes <code>AB-200</code> and <code>①</code> becomes <code>1</code>. It erases differences that matter in names and free text, so use it only on code columns.</li>
+<li><strong><code>normalizeDashes</code></strong>, from our <a href="../normalize-unicode-dashes-hyphen-javascript/">post on Unicode dashes</a>, turns en dashes, minus signs and the Japanese long vowel mark in <code>SKUー10</code> into <code>-</code>. It returns <code>{ code, replaced, unsure }</code>; <code>cleanCode</code> only needs <code>code</code>.</li>
+<li><strong>Uppercase</strong>, because <code>confusables.txt</code> links the letters to the digits only in uppercase: <code>I</code> and <code>1</code> both map to <code>l</code>, and <code>0</code> maps to <code>O</code>. Lowercase <code>i</code> and <code>o</code> map to nothing, so without uppercasing <code>sku-io</code> would never match <code>SKU-10</code>.</li>
+</ul>
+{{code:LC_CLEAN}}
+<details>
+<summary><code>normalizeDashes</code> and <code>codePoint</code>, unchanged from the dashes post</summary>
+{{code:ND_FUNCTION}}
+</details>
+<p>Uppercasing assumes case does not matter in your codes. If <code>Ab-1</code> and <code>AB-1</code> are different products, this rule merges them and does not fit your scheme.</p>
+<p>Use <code>cleanCode</code> everywhere you compare or save codes, including your normal duplicate check. Show the typed value next to the cleaned one when you report a row, because they can differ in more than width and case: NFKC turns <code>ﬁ</code> into <code>fi</code>, which is then uppercased.</p>
+
+<h2>Step 3: check the column</h2>
+<p>A row is reported when its key equals the key of a <em>different</em> stored code or file code, or when it has a character that <code>allowed</code> does not match. Empty cells and codes you store exactly are skipped. A code is not reported just for appearing twice in the file: your normal duplicate check handles that, so make sure it also compares the file's rows with each other by <code>cleanCode</code>.</p>
+{{code:LC_FIND}}
+<p>Each problem has these fields:</p>
+<ul>
+<li><code>index</code>: the position in <code>column</code>. Empty cells keep their place, so you can map it back to a spreadsheet row.</li>
+<li><code>code</code>: the cleaned code.</li>
+<li><code>badChars</code>: characters <code>allowed</code> does not match, each once, taken from the cleaned code. A lowercase Cyrillic <code>р</code> is reported as the uppercase <code>Р</code> (U+0420).</li>
+<li><code>storedMatches</code>: stored codes with the same key, exactly as you passed them in <code>stored</code>, so you can find the record.</li>
+<li><code>rowMatches</code>: for each other spelling in the file with the same key, the index of the first row that has it. If <code>NEW-I</code> is in rows 7 and 9, a <code>NEW-1</code> row lists only row 7; the <code>NEW-I</code> rows are reported themselves.</li>
+</ul>
+<p><code>allowed</code> is the second check. Most code schemes use only <code>A-Z</code>, <code>0-9</code> and a separator, so a Cyrillic letter is an error even when no stored code looks like it. Write your own pattern in uppercase, because it is tested after <code>cleanCode</code>, for example <code>/[A-Z0-9._-]/</code>. It is tested against each single character, so write a character class, not <code>/^...$/</code> for the whole code. It must not have the <code>g</code> or <code>y</code> flag; <code>checkCodes</code> throws if it does.</p>
+<p>A cell that holds only invisible characters, such as a lone zero-width space, has an empty key. It is reported with the invisible character in <code>badChars</code> and no matches: it looks empty, but it is not. So is a letter such as <code>ß</code>, whose uppercase is two letters: <code>cleanCode</code> keeps it rather than turning it into <code>SS</code>.</p>
+{{code:LC_EXAMPLE}}
+<p>Row 3 is not reported, because after cleaning it is the stored <code>AB-200</code>. Row 5, <code>KX-8</code>, is a new code that looks like nothing. If your reader skips blank or title rows, keep each cell's sheet row number next to it instead of computing it from <code>index</code>.</p>
+
+<h2>What to do with each result</h2>
+<div class="table">
+<table>
+<thead><tr><th>Result</th><th>Example</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td><code>badChars</code>, exactly one stored match</td><td><code>КX-7</code> with a Cyrillic <code>К</code></td><td>Stop the row and offer the stored code.</td></tr>
+<tr><td><code>badChars</code>, no single stored match</td><td><code>РX-5</code> with a Cyrillic <code>Р</code>, when no <code>PX-5</code> is stored</td><td>Stop the row: it is not a valid code. Name the characters by code point.</td></tr>
+<tr><td>No <code>badChars</code>, one stored match</td><td><code>SKU-IO</code></td><td>Warn and offer the stored code. Let the user keep theirs, because both may be real codes.</td></tr>
+<tr><td>Several stored matches</td><td><code>SKU-1O</code> when you store <code>SKU-10</code> and <code>SKU-IO</code></td><td>List the candidates; there is no single suggestion.</td></tr>
+<tr><td>Only row matches</td><td><code>NEW-1</code> and <code>NEW-I</code> in one file</td><td>Ask the user to confirm they are two products.</td></tr>
+</tbody>
+</table>
+</div>
+<p>If your scheme never uses <code>I</code> and <code>O</code>, leave them out of <code>allowed</code> (<code>/[A-HJ-NP-Z0-9-]/</code>). That is the strongest fix: <code>SKU-IO</code> then becomes an error instead of a warning.</p>
+
+<h2>When you store many codes</h2>
+<p>Do not pass every stored code on each import. Save each code's key in an indexed column and fetch only the stored codes that share a key with the file:</p>
+{{code:LC_STORED}}
+<p>Do not make <code>code_key</code> unique: two real products can look alike. When you add the column, fill it for every stored row before the first import uses it, and again whenever you change the data file or <code>codeKey</code>. Codes with other keys can never match, so this gives the same result as passing every stored code; <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">a test</a> checks that.</p>
+
+<h2>What matches and what does not</h2>
+<p>Each row is checked by the tests with <code>codeKey</code> and <code>confusables.txt</code> 18.0.0:</p>
+<div class="table">
+<table>
+<thead><tr><th>Code A</th><th>Code B</th><th>What differs</th><th>Same key?</th></tr></thead>
+<tbody>
+<tr class="lcm" data-a="SKU-10" data-b="SKU-IO"><td><code>SKU-10</code></td><td><code>SKU-IO</code></td><td>letters I and O</td><td>yes</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="sku-1o"><td><code>SKU-10</code></td><td><code>sku-1o</code></td><td>lowercase letter o</td><td>yes</td></tr>
+<tr class="lcm" data-a="AB-200" data-b="\u0410\u0412-200"><td><code>AB-200</code></td><td><code>АВ-200</code></td><td>Cyrillic <code>А</code> and <code>В</code></td><td>yes</td></tr>
+<tr class="lcm" data-a="AB-200" data-b="\uff21\uff22\uff0d\uff12\uff10\uff10"><td><code>AB-200</code></td><td><code>ＡＢ－２００</code></td><td>full-width text</td><td>yes</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU\u201310"><td><code>SKU-10</code></td><td><code>SKU–10</code></td><td>en dash</td><td>yes</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU\u30fc10"><td><code>SKU-10</code></td><td><code>SKUー10</code></td><td>long vowel mark</td><td>yes</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU-1\u200b0"><td><code>SKU-10</code></td><td><code>SKU-1\u200b0</code></td><td>zero-width space, written here as an escape</td><td>yes</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU-\u2460\u24ea"><td><code>SKU-10</code></td><td><code>SKU-①⓪</code></td><td>circled digits</td><td>yes</td></tr>
+<tr class="lcm" data-a="NEW-1" data-b="new-l"><td><code>NEW-1</code></td><td><code>new-l</code></td><td>lowercase <code>l</code> for <code>1</code></td><td>no</td></tr>
+<tr class="lcm" data-a="S5-8" data-b="SS-B"><td><code>S5-8</code></td><td><code>SS-B</code></td><td><code>5</code> and <code>S</code>, <code>8</code> and <code>B</code></td><td>no</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU\u4e0010"><td><code>SKU-10</code></td><td><code>SKU一10</code></td><td>kanji for "one" as the separator</td><td>no</td></tr>
+<tr class="lcm" data-a="SKU-10" data-b="SKU 10"><td><code>SKU-10</code></td><td><code>SKU 10</code></td><td>a space for the hyphen</td><td>no</td></tr>
+<tr class="lcm" data-a="007" data-b="7"><td><code>007</code></td><td><code>7</code></td><td>leading zeros</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>The rows marked "no" that contain characters outside <code>[A-Z0-9-]</code>, such as the kanji, are still reported through <code>badChars</code>.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Lowercase l.</strong> Uppercasing turns an <code>l</code> typed for <code>1</code> into <code>L</code>, so <code>new-l</code> does not match <code>NEW-1</code>. Mapping <code>l</code> to <code>1</code> first would also break every real <code>L</code> typed in lowercase, so do it only if your scheme has no letter L.</li>
+<li><strong>Handwriting and OCR.</strong> <code>confusables.txt</code> lists characters that look nearly identical in a font, not <code>5</code> and <code>S</code>, <code>8</code> and <code>B</code>, or <code>RN</code> and <code>M</code>. If your codes come from scanned or handwritten forms, add your own map for those pairs and apply it in <code>codeKey</code>.</li>
+<li><strong>Separators.</strong> <code>SKU 10</code> and <code>SKU10</code> are different spellings, not lookalikes. If your scheme ignores separators, remove them in <code>cleanCode</code>.</li>
+<li><strong>Codes read as numbers.</strong> If your spreadsheet reader returns a code column as numbers, <code>007</code> has already become <code>7</code>, and a long code can arrive as <code>1E+21</code>. Read code columns as text.</li>
+<li><strong>Real codes collide.</strong> If your scheme uses both letters and digits in the same position, <code>SKU-I0</code> and <code>SKU-10</code> can be two real products. That is why a match without <code>badChars</code> is a warning.</li>
+<li><strong>Versions.</strong> Keys depend on the data file and on your engine's Unicode version, which <code>normalize()</code> uses. Our tests ran the 18.0.0 file on Node 22.23, where <code>process.versions.unicode</code> is <code>17.0</code>: characters added in Unicode 18.0 are not normalized there, but an ASCII-only <code>allowed</code> still reports them as bad characters. Compute stored and imported keys with the same file and engine, and rebuild stored keys when either changes.</li>
+<li><strong>Data license.</strong> The file's header is dated 2026-08-06 and points to the <a href="https://www.unicode.org/terms_of_use.html">Unicode terms of use</a>.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not run the lookalike check from this post.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. Finding lookalike codes as shown here is not in SheetSift yet; you are free to use the functions in this post in your own code.</p>

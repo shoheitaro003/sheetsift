@@ -2232,4 +2232,198 @@ ND_TESTS = ND_TESTS.replace("%%ND_TABLE_JSON%%", _json.dumps(_nd_table))
 ND_TESTS = ND_TESTS.replace("%%ND_ALL_JSON%%", _json.dumps([globals()[k] for k in _nd_names]))
 assert "%%" not in ND_TESTS
 out += ND_TESTS
+# --- blog/find-lookalike-duplicate-product-codes-javascript ---
+_lc_names = ["LC_PROBLEM", "LC_LOAD", "LC_CLEAN", "LC_FIND", "LC_EXAMPLE", "LC_STORED"]
+_lc_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/find-lookalike-duplicate-product-codes-javascript.html")).read()
+_lc_matches = []
+for _m in _re.finditer(r'<tr class="lcm" data-a="([^"]*)" data-b="([^"]*)">(.*?)</tr>', _lc_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _m.group(3), _re.S)]
+    _lc_matches.append([_m.group(1).encode().decode("unicode_escape"), _m.group(2).encode().decode("unicode_escape"), _cells])
+assert len(_lc_matches) == 13, len(_lc_matches)
+LC_TESTS = r"""
+// --- blog/find-lookalike-duplicate-product-codes-javascript ---
+{
+%%LE_PARSE%%
+%%LE_SKELETON%%
+%%ND_FUNCTION%%
+%%LC_CLEAN%%
+%%LC_FIND%%
+const lcPath = require("path").join(__dirname, "fixtures", "confusables-18.0.0.txt");
+const lcText = require("fs").readFileSync(lcPath, "utf8");
+const prototypes = parseConfusables(lcText);
+const key = (v) => codeKey(v, prototypes);
+const check = (column, stored, allowed) => checkCodes(column, prototypes, allowed ? { stored, allowed } : { stored });
+const ZWSP = String.fromCharCode(0x200b);
+const FW_AB200 = "\uff21\uff22\uff0d\uff12\uff10\uff10";
+const CYR_AB200 = "\u0410\u0412-200";
+
+ok("lc: the data file is the version, date and size the post names", () => {
+  assert(/^# Version: 18\.0\.0$/m.test(lcText) && /^# Date: 2026-08-06/m.test(lcText));
+  assert.strictEqual(Math.round(require("fs").statSync(lcPath).size / 1000), 763);
+  assert(lcText.includes("# For terms of use and license, see https://www.unicode.org/terms_of_use.html"));
+});
+ok("lc: the load snippet reads the file from __dirname/data", () => {
+  const dir = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "lc-"));
+  require("fs").mkdirSync(require("path").join(dir, "data"));
+  require("fs").copyFileSync(lcPath, require("path").join(dir, "data", "confusables.txt"));
+  const got = new Function("require", "__dirname", "parseConfusables", %%LC_LOAD_JSON%% + "\nreturn prototypes;")(require, dir, parseConfusables);
+  assert.strictEqual(got.size, prototypes.size);
+  assert.throws(() => parseConfusables("<!doctype html>"), /line 1: not/);
+  // The ES module note: import.meta.dirname exists in this Node.
+  const mjs = require("path").join(dir, "dir.mjs");
+  require("fs").writeFileSync(mjs, "console.log(import.meta.dirname);");
+  assert.strictEqual(require("child_process").execFileSync(process.execPath, [mjs], { encoding: "utf8" }).trim(), dir);
+});
+ok("lc: the problem lines give what the comments say", () => {
+  const src = %%LC_PROBLEM_JSON%%;
+  const imported = new Function(src.replace(/\nimported\.filter[\s\S]*$/, "\nreturn imported;"))();
+  assert.deepStrictEqual(imported, ["SKU-IO", CYR_AB200, FW_AB200]);
+  assert.deepStrictEqual(new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))(), []);
+  // The three outcomes the opening paragraph states.
+  assert.strictEqual(cleanCode(FW_AB200), "AB-200");
+  const r = check(imported, ["SKU-10", "AB-200"]);
+  assert.deepStrictEqual(r.map((p) => [p.index, p.storedMatches, p.badChars]),
+    [[0, ["SKU-10"], []], [1, ["AB-200"], ["\u0410", "\u0412"]]]);
+});
+ok("lc: the mappings the post states", () => {
+  assert.strictEqual(prototypes.get("1"), "l"); assert.strictEqual(prototypes.get("I"), "l");
+  assert.strictEqual(prototypes.get("0"), "O");
+  assert.strictEqual(prototypes.get("i"), undefined); assert.strictEqual(prototypes.get("o"), undefined);
+  assert.strictEqual(prototypes.get("\u0410"), "A");
+  assert.strictEqual(key("sku-io"), key("SKU-10"));
+  assert.notStrictEqual(skeleton("sku-io", prototypes), skeleton("sku-10", prototypes)); // why uppercase
+  assert.strictEqual(cleanCode("\u2460"), "1");
+  assert.strictEqual(cleanCode("\ufb01"), "FI");
+  assert.strictEqual(cleanCode("SKU\u30fc10"), "SKU-10");
+  assert.strictEqual(skeleton(ZWSP, prototypes), "");
+  assert.notStrictEqual(key("Ab-1"), "Ab-1"); assert.strictEqual(key("Ab-1"), key("AB-1"));
+});
+ok("lc: the match table matches the data", () => {
+  for (const [a, b, [shownA, shownB, , answer]] of %%LC_MATCHES_JSON%%) {
+    assert.strictEqual(shownA, a); assert.strictEqual(shownB, b.split(ZWSP).join("\\u200b"));
+    assert.strictEqual(key(a) === key(b) ? "yes" : "no", answer, a + " / " + b);
+    assert.notStrictEqual(a, b);
+    // "no" rows with characters outside [A-Z0-9-] are still reported through badChars.
+    if (answer === "no" && /[^A-Z0-9-]/.test(cleanCode(b))) assert(check([b], [a])[0].badChars.length > 0, b);
+  }
+});
+ok("lc: cleanCode", () => {
+  assert.strictEqual(cleanCode(null), ""); assert.strictEqual(cleanCode(undefined), "");
+  assert.strictEqual(cleanCode(7), "7"); assert.strictEqual(cleanCode(1e21), "1E+21");
+  assert.strictEqual(cleanCode("  ab-1 "), "AB-1");
+  assert.strictEqual(cleanCode("\ufeff\u00a0\u3000"), "");
+  assert.strictEqual(cleanCode(FW_AB200), "AB-200");
+  // Letters whose uppercase is longer are kept, so allowed reports them.
+  assert.strictEqual("\u00df".toUpperCase(), "SS");
+  assert.strictEqual(cleanCode("ab-\u00df1"), "AB-\u00df1");
+  assert.deepStrictEqual(check(["ab-\u00df1"], [])[0].badChars, ["\u00df"]);
+  assert.strictEqual("\ufb01".normalize("NFKC"), "fi");
+});
+ok("lc: the example prints what its comments say", () => {
+  const src = %%LC_EXAMPLE_JSON%%;
+  const logs = [];
+  new Function("prototypes", "checkCodes", "codePoint", "console", src)(prototypes, checkCodes, codePoint, { log: (...parts) => logs.push(parts.join(" ")) });
+  const expected = src.split("\n").filter((l) => /^\/\/ Row /.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(expected.length, 4);
+  assert.deepStrictEqual(logs, expected);
+});
+ok("lc: fields, exact matches, empty cells, row matches", () => {
+  assert.deepStrictEqual(check([" sku-1o "], ["SKU-10 ", null, ""]),
+    [{ index: 0, code: "SKU-1O", badChars: [], storedMatches: ["SKU-10 "], rowMatches: [] }]);
+  // storedMatches are the stored values as passed, once each, so legacy spellings find their record.
+  assert.deepStrictEqual(check(["SKU-IO"], ["sku-10", "sku-10"])[0].storedMatches, ["sku-10"]);
+  assert.deepStrictEqual(check(["sku-10", "SKU-10"], ["sku-10"]), []);
+  // NEW-I in rows 7 and 9: a NEW-1 row lists only row 7; both NEW-I rows are reported.
+  const r79 = check(["A", "B", "C", "D", "E", "NEW-1", "NEW-I", "F", "NEW-I"], []);
+  assert.deepStrictEqual(r79.map((p) => [p.index + 1, p.rowMatches.map((i) => i + 1)]), [[6, [7]], [7, [6]], [9, [6]]]);
+  // Bad characters without any lookalike; lowercase Cyrillic reported in uppercase.
+  assert.deepStrictEqual(check(["\u0420X-5"], ["SKU-10", "AB-200", "KX-7"]).map((p) => [p.badChars, p.storedMatches]), [[["\u0420"], []]]);
+  assert.deepStrictEqual(check(["\u0440x-5"], [])[0].badChars, ["\u0420"]);
+  // Several stored matches.
+  assert.deepStrictEqual(check(["SKU-1O"], ["SKU-10", "SKU-IO"])[0].storedMatches, ["SKU-10", "SKU-IO"]);
+  // Two rows of the file: both reported.
+  assert.deepStrictEqual(check(["NEW-1", "NEW-I"], []).map((p) => [p.index, p.rowMatches, p.storedMatches]),
+    [[0, [1], []], [1, [0], []]]);
+  // Exact stored codes, full-width and case variants, repeats, empty cells: nothing.
+  assert.deepStrictEqual(check(["AB-200", FW_AB200, "ab-200", "AB-200", "", null, undefined], ["AB-200"]), []);
+  assert.deepStrictEqual(check(["KX-8", "KX-8"], ["KX-7"]), []);
+  // Index keeps its place; numbers compared as text.
+  assert.strictEqual(check(["", null, "SKU-IO"], ["SKU-10"])[0].index, 2);
+  assert.deepStrictEqual(check([10, "IO"], [10]).map((p) => p.code), ["IO"]);
+  // rowMatches: first row of each other spelling; exact repeats are not listed; stored spellings not listed.
+  assert.deepStrictEqual(check(["SKU-IO", "SKU-1O", "SKU-IO", "SKU-1O"], []).map((p) => p.rowMatches), [[1], [0], [1], [0]]);
+  assert.deepStrictEqual(check(["SKU-10", "SKU-IO"], ["SKU-10"]).map((p) => [p.index, p.rowMatches]), [[1, []]]);
+  // A cell of only invisible characters.
+  assert.deepStrictEqual(check([ZWSP, ZWSP + ZWSP], ["AB-1"]).map((p) => [p.badChars, p.storedMatches, p.rowMatches]),
+    [[[ZWSP], [], []], [[ZWSP], [], []]]);
+  assert.deepStrictEqual(check(["SKU-1" + ZWSP + "0"], ["SKU-10"])[0].badChars, [ZWSP]);
+  // Default option object.
+  assert.deepStrictEqual(checkCodes(["SKU-IO"], prototypes), []);
+});
+ok("lc: allowed", () => {
+  assert.deepStrictEqual(check(["SKU-IO"], ["SKU-10"], /[A-HJ-NP-Z0-9-]/)[0].badChars, ["I", "O"]);
+  assert.deepStrictEqual(check(["A.B_1"], [], /[A-Z0-9._-]/), []);
+  assert.deepStrictEqual(check(["AB/200"], []).map((p) => p.badChars), [["/"]]);
+  assert.deepStrictEqual(check(["ab/200", "A.B_1"], [], /[A-Z0-9._\/-]/), []);
+  // A whole-code pattern does not work: each single character is tested.
+  assert.deepStrictEqual(check(["AB"], [], /^[A-Z]{2}$/).map((p) => p.badChars), [["A", "B"]]);
+  assert.deepStrictEqual(check(["a.b_1"], [], /[A-Z0-9._-]/), []); // tested after uppercasing
+  assert.deepStrictEqual(check(["A.B_1"], []).map((p) => p.badChars), [[".", "_"]]);
+  for (const flags of ["g", "y", "gu"]) assert.throws(() => checkCodes(["A"], prototypes, { allowed: new RegExp("[A-Z]", flags) }), /must not use the g or y flag/);
+  const sticky = /[A-Z]/g; assert.strictEqual(sticky.test("A"), true); assert.strictEqual(sticky.test("A"), false);
+  assert.deepStrictEqual(checkCodes(["A"], prototypes, { allowed: /[A-Z]/u }), []);
+  // Characters newer than the engine are outside an ASCII allowed: reported.
+  const unknown = [...prototypes.keys()].filter((c) => /\p{Cn}/u.test(c));
+  assert(unknown.length > 0);
+  for (const c of unknown) assert.deepStrictEqual(check(["A" + c], [])[0].badChars, [c]);
+});
+ok("lc: limits the post states", () => {
+  assert.notStrictEqual(key("new-l"), key("NEW-1"));
+  for (const [a, b] of [["5", "S"], ["8", "B"], ["RN1", "M1"]]) assert.notStrictEqual(key(a), key(b));
+  assert.strictEqual(skeleton("rn", prototypes), skeleton("m", prototypes));
+  assert.notStrictEqual(key("SKU 10"), key("SKU-10")); assert.notStrictEqual(key("SKU10"), key("SKU-10"));
+  assert.strictEqual(key("SKU-I0"), key("SKU-10"));
+  assert.strictEqual(key("sku-al"), key("SKU-AL"));
+  assert.strictEqual(process.versions.unicode, "17.0");
+});
+ok("lc: the stored-key snippet gives the same result as passing every stored code", async () => {
+  const column = ["sku-io", CYR_AB200, "NEW-1", "QQ-1", null, "", ZWSP];
+  const storedCodesFor = new Function("codeKey", %%LC_STORED_JSON%% + "\nreturn storedCodesFor;")(codeKey);
+  const stored = ["SKU-10", "AB-200", "KX-7", "ZZ-9", "new-i"];
+  const rows = stored.map((code) => ({ code, code_key: key(code) }));
+  const seen = [];
+  const findCodesByKeys = async (keys) => { seen.push(keys); return rows.filter((r) => keys.includes(r.code_key)).map((r) => r.code); };
+  const got = await storedCodesFor(column, prototypes, findCodesByKeys);
+  assert(!seen[0].includes(""));
+  assert.deepStrictEqual(got, ["SKU-10", "AB-200", "new-i"]);
+  assert.deepStrictEqual(check(column, got), check(column, stored));
+  assert.strictEqual(check(column, stored).length, 4);
+  assert.deepStrictEqual(await storedCodesFor([null, "", ZWSP], prototypes, findCodesByKeys), []); assert.strictEqual(seen.length, 1);
+});
+ok("lc: 20,000 rows, also all lookalikes of one code, take under a second each", () => {
+  const column = Array.from({ length: 20000 }, (_, i) => `SKU-${i}`);
+  column.push("SKU-IO");
+  let start = Date.now();
+  assert.deepStrictEqual(check(column, ["SKU-10"]).map((p) => p.index), [20000]);
+  assert(Date.now() - start < 1000);
+  const same = Array.from({ length: 20000 }, (_, i) => (i % 2 ? "SKU-IO" : "SKU-1O"));
+  start = Date.now();
+  assert.strictEqual(check(same, ["SKU-10"]).length, 20000);
+  assert(Date.now() - start < 1000);
+});
+ok("lc: snippets have no invisible characters and Cyrillic only in printed output", () => {
+  for (const s of %%LC_ALL_JSON%%) {
+    assert(!/[\u00a0\u00ad\u200b-\u200f\u2028\u2029\u202f\u2060\u3000\ufeff]/.test(s));
+    assert(!/[\u0370-\u04ff]/.test(s.split("\n").filter((line) => !line.startsWith("// Row ")).join("\n")));
+  }
+});
+}
+"""
+for _k in _lc_names + ["LE_PARSE", "LE_SKELETON", "ND_FUNCTION"]:
+    LC_TESTS = LC_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    LC_TESTS = LC_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+LC_TESTS = LC_TESTS.replace("%%LC_MATCHES_JSON%%", _json.dumps(_lc_matches))
+LC_TESTS = LC_TESTS.replace("%%LC_ALL_JSON%%", _json.dumps([globals()[k] for k in _lc_names]))
+assert "%%" not in LC_TESTS
+out += LC_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)
