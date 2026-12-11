@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Find O vs 0 and I vs 1 mixups in product codes in JavaScript | SheetSift</title>
+<meta name="description" content="SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.">
+<link rel="canonical" href="https://shoheitaro003.github.io/sheetsift/blog/catch-letter-digit-mixups-product-codes-javascript/">
+<meta property="og:title" content="Find O vs 0 and I vs 1 mixups in product codes in JavaScript | SheetSift">
+<meta property="og:description" content="SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.">
+<meta property="og:url" content="https://shoheitaro003.github.io/sheetsift/blog/catch-letter-digit-mixups-product-codes-javascript/">
+<meta property="og:site_name" content="SheetSift">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="../../blog.css">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-12-11">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "Find O vs 0 and I vs 1 mixups in product codes in JavaScript", "description": "SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.", "datePublished": "2026-12-11", "dateModified": "2026-12-11", "mainEntityOfPage": "https://shoheitaro003.github.io/sheetsift/blog/catch-letter-digit-mixups-product-codes-javascript/", "publisher": {"@type": "Organization", "name": "SheetSift"}}</script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="logo" href="../../"><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 9h24M9 9v16" stroke="currentColor" stroke-width="2"/><rect x="11" y="12" width="12" height="4" fill="var(--mark)"/></svg> SheetSift</a>
+  <nav class="nav"><a href="../../blog/">Blog</a><a class="btn" href="../../#try">Try the demo</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>Find O vs 0 and I vs 1 mixups in product codes in JavaScript</h1>
+<p class="meta"><time datetime="2026-12-11">2026-12-11</time></p>
+<p>A customer imports an order file. Your catalog has <code>SKU-10</code>, but the file says <code>SKU-IO</code>: someone typed the letters I and O instead of the digits 1 and 0. The code is in a valid format and matches nothing, so your import either creates a new product or rejects the row as unknown, and nobody is told which code was probably meant.</p>
+<pre><code>const stored = [&quot;SKU-10&quot;, &quot;AB-200&quot;];
+const imported = [&quot;SKU-IO&quot;, &quot;sku-lo&quot;, &quot;AB-2OO&quot;]; // letters I, l and O, not digits
+
+imported.filter((code) =&gt; stored.includes(code.toUpperCase())); // [] - none match
+</code></pre>
+<p><strong>What you get:</strong> <code>checkProductCodes(codes, stored)</code>, about 50 lines of plain JavaScript, that sorts each imported cell into <em>match</em>, <em>lookalike</em>, <em>new</em> or <em>error</em>, and for each lookalike names the stored codes and the other cells in the file it resembles. It never changes a code by itself. Every result in this post is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our tests</a> (named <code>ld:</code>) in Node 22 and Chromium.</p>
+
+<h2>Step 1: a key that ignores the mixups</h2>
+<p>You cannot simply replace <code>O</code> with <code>0</code> in imported codes, because <code>BOX-7</code> may be a real code. Instead, compute a <em>lookalike key</em> for every code: uppercase it, then map the letters people type for digits to those digits. Two codes with the same key differ only by those characters, so one may be a typo for the other. The key is only for comparing; you keep saving the code as typed (uppercased).</p>
+<pre><code>// Letters people type for a digit. Codes are compared in uppercase,
+// so a lowercase l (which looks like 1) arrives here as &quot;L&quot;.
+const LOOKALIKES = { O: &quot;0&quot;, I: &quot;1&quot;, L: &quot;1&quot; };
+
+// Opt-in: S, B and Z are common letters in codes, so these pairs give more
+// false alarms. Add them when you see these mixups in your own files.
+const MORE_LOOKALIKES = { S: &quot;5&quot;, B: &quot;8&quot;, Z: &quot;2&quot; };
+
+// Codes that differ only by lookalike characters get the same key.
+// Use it to compare codes, never to save or show them.
+function lookalikeKey(code, map = LOOKALIKES) {
+  return [...code.toUpperCase()].map((char) =&gt; map[char] ?? char).join(&quot;&quot;);
+}
+</code></pre>
+<p>The default map is the rule Douglas Crockford uses for his Base32 encoding: its alphabet leaves out I and L because they "can be confused with 1" and O because it can be confused with 0, and when reading, "i and l will be treated as 1 and o will be treated as 0" (<a href="https://crockford.com/base32">crockford.com/base32</a>, page dated 2019-03-04, read 2026-12-11).</p>
+<p>The uppercase L is in the map because of lowercase input: <code>sku-lo</code> becomes <code>SKU-LO</code> before the map is applied. The cost is a false alarm when your catalog really has both <code>SKU-L1</code> and <code>SKU-11</code>, which is a pair worth a second look anyway. More generally, every code with an O, I or L has a lookalike in digits, so an imported <code>1OT-7</code> is reported against a stored <code>LOT-7</code> even when it is a real new code. If your format puts digits only in one part, such as after the hyphen, apply the map to that part only and you get fewer false alarms.</p>
+
+<h2>Step 2: check the imported column</h2>
+<p><code>checkProductCodes</code> works in three passes. It first indexes the stored codes by key, trimmed and uppercased (they are not checked against your format). It then cleans each cell: trims spaces, rejects empty cells and cells outside <code>CODE_PATTERN</code>, and uppercases the rest. Change <code>CODE_PATTERN</code> to your own format, for example to allow <code>_</code> or <code>.</code>. Last, it compares each code that is not stored with the stored codes and with the other new codes in the file that share its key.</p>
+<pre><code>// Your code format: ASCII letters and digits in groups joined by single hyphens.
+const CODE_PATTERN = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;
+
+// codes: the cells of the imported code column, in file order.
+// stored: the codes already in your database.
+// Returns one result per cell, in the same order, with a status:
+//   &quot;match&quot;     - the code is stored (ignoring case)
+//   &quot;lookalike&quot; - not stored, but looks like a stored code or another cell&#x27;s code
+//   &quot;new&quot;       - not stored and looks like nothing else
+//   &quot;error&quot;     - empty, or not in your code format
+function checkProductCodes(codes, stored, map = LOOKALIKES) {
+  const storedCodes = new Set();
+  const storedByKey = new Map(); // key -&gt; stored codes with that key
+  for (const value of stored) {
+    const code = String(value).trim().toUpperCase();
+    if (storedCodes.has(code)) continue;
+    storedCodes.add(code);
+    const key = lookalikeKey(code, map);
+    if (!storedByKey.has(key)) storedByKey.set(key, []);
+    storedByKey.get(key).push(code);
+  }
+
+  const cells = codes.map((value) =&gt; {
+    const typed = String(value ?? &quot;&quot;).trim();
+    if (typed === &quot;&quot;) return { status: &quot;error&quot;, message: &quot;empty&quot; };
+    // Test the format before uppercasing: toUpperCase turns some
+    // non-ASCII letters, such as the dotless &quot;\u0131&quot;, into ASCII ones.
+    if (!CODE_PATTERN.test(typed)) return { status: &quot;error&quot;, message: &quot;not a valid code&quot; };
+    return { code: typed.toUpperCase() };
+  });
+
+  // Cells whose code is not stored, grouped by key, to compare them with each other.
+  const newByKey = new Map(); // key -&gt; indexes into codes
+  cells.forEach((cell, index) =&gt; {
+    if (cell.status || storedCodes.has(cell.code)) return;
+    const key = lookalikeKey(cell.code, map);
+    if (!newByKey.has(key)) newByKey.set(key, []);
+    newByKey.get(key).push(index);
+  });
+
+  return cells.map((cell) =&gt; {
+    if (cell.status) return cell;
+    const { code } = cell;
+    if (storedCodes.has(code)) return { code, status: &quot;match&quot; };
+    const key = lookalikeKey(code, map);
+    const similarStored = storedByKey.get(key) ?? [];
+    // Other cells spelled differently; exact repeats of this code are not listed.
+    const similarCells = newByKey.get(key).filter((other) =&gt; cells[other].code !== code);
+    if (similarStored.length === 0 &amp;&amp; similarCells.length === 0) return { code, status: &quot;new&quot; };
+    return { code, status: &quot;lookalike&quot;, similarStored, similarCells };
+  });
+}
+</code></pre>
+<p>An exact match (ignoring case) always wins: if the file says <code>SKU-IO</code> and your catalog has both <code>SKU-IO</code> and <code>SKU-10</code>, the cell is a <em>match</em>, even if the user meant <code>SKU-10</code>. Step 4 shows how to find such pairs in your catalog. A cell can resemble other cells in the file as well as stored codes, so both lists are returned. Exact repeats, such as <code>CD-11</code> on two order lines, are not lookalikes of each other.</p>
+<p>The format check runs on the trimmed text before <code>toUpperCase()</code>, because uppercasing can turn a non-ASCII letter into an ASCII one: the Turkish dotless <code>ı</code> (U+0131) becomes <code>I</code>, so <code>skuı0</code> would otherwise pass as <code>SKUI0</code>.</p>
+<pre><code>const stored = [&quot;SKU-10&quot;, &quot;AB-200&quot;, &quot;BOX-7&quot;];
+const column = [&quot;sku-10&quot;, &quot;SKU-IO&quot;, &quot;B0X-7&quot;, &quot;CD-11&quot;, &quot;cd-1l&quot;, &quot;CD-11&quot;, &quot;&quot;, &quot;SKU 10&quot;];
+
+checkProductCodes(column, stored).forEach((result, index) =&gt; {
+  console.log(index, JSON.stringify(result));
+});
+// 0 {&quot;code&quot;:&quot;SKU-10&quot;,&quot;status&quot;:&quot;match&quot;}
+// 1 {&quot;code&quot;:&quot;SKU-IO&quot;,&quot;status&quot;:&quot;lookalike&quot;,&quot;similarStored&quot;:[&quot;SKU-10&quot;],&quot;similarCells&quot;:[]}
+// 2 {&quot;code&quot;:&quot;B0X-7&quot;,&quot;status&quot;:&quot;lookalike&quot;,&quot;similarStored&quot;:[&quot;BOX-7&quot;],&quot;similarCells&quot;:[]}
+// 3 {&quot;code&quot;:&quot;CD-11&quot;,&quot;status&quot;:&quot;lookalike&quot;,&quot;similarStored&quot;:[],&quot;similarCells&quot;:[4]}
+// 4 {&quot;code&quot;:&quot;CD-1L&quot;,&quot;status&quot;:&quot;lookalike&quot;,&quot;similarStored&quot;:[],&quot;similarCells&quot;:[3,5]}
+// 5 {&quot;code&quot;:&quot;CD-11&quot;,&quot;status&quot;:&quot;lookalike&quot;,&quot;similarStored&quot;:[],&quot;similarCells&quot;:[4]}
+// 6 {&quot;status&quot;:&quot;error&quot;,&quot;message&quot;:&quot;empty&quot;}
+// 7 {&quot;status&quot;:&quot;error&quot;,&quot;message&quot;:&quot;not a valid code&quot;}
+</code></pre>
+<p>The indexes in <code>similarCells</code> are positions in <code>codes</code>, counted from 0. Cells 3 and 5 are the same code, so each lists only cell 4; cell 4 lists both. When none of the spellings is stored, as here, you cannot know which one is right: ask the user to pick one, and show how many rows use each spelling, so the user can see which spelling the file mostly uses.</p>
+
+<h2>Step 3: tell the user</h2>
+<p>Show a <em>lookalike</em> as a warning the user must confirm or fix, not as an error: <code>SKU-IO</code> may be a new product. The message names the code it resembles and the spreadsheet row, so the user can compare the two:</p>
+<pre><code>// headerRows: rows above the data in the file, so messages use the row
+// numbers the user sees in Excel (index 0 with one header row is row 2).
+// A code repeated on many rows is named once, with at most maxRows rows.
+// results: everything checkProductCodes returned; result: one lookalike among them.
+function lookalikeMessage(result, results, headerRows = 1, maxRows = 3) {
+  if (result.status !== &quot;lookalike&quot;) return &quot;&quot;;
+  const rowsByCode = new Map(); // other code -&gt; its row numbers
+  for (const index of result.similarCells) {
+    const code = results[index].code;
+    if (!rowsByCode.has(code)) rowsByCode.set(code, []);
+    rowsByCode.get(code).push(index + headerRows + 1);
+  }
+  const parts = result.similarStored.map((code) =&gt; `existing code ${code}`);
+  for (const [code, rows] of rowsByCode) {
+    const more = rows.length &gt; maxRows ? ` and ${rows.length - maxRows} more` : &quot;&quot;;
+    const label = rows.length &gt; 1 ? &quot;rows&quot; : &quot;row&quot;;
+    parts.push(`${code} in ${label} ${rows.slice(0, maxRows).join(&quot;, &quot;)}${more}`);
+  }
+  return `${result.code} looks like ${parts.join(&quot;, &quot;)}. Check that it is the code you mean.`;
+}
+
+const results = checkProductCodes(column, stored);
+lookalikeMessage(results[1], results);
+// &quot;SKU-IO looks like existing code SKU-10. Check that it is the code you mean.&quot;
+lookalikeMessage(results[4], results);
+// &quot;CD-1L looks like CD-11 in rows 5, 7. Check that it is the code you mean.&quot;
+</code></pre>
+<p><code>headerRows</code> turns an index into the row number Excel shows. Pass the number of rows above your data, including any title rows your parser skipped. A code that repeats on many order lines is named once, with its first <code>maxRows</code> rows and a count of the rest. For other statuses the function returns an empty string; for an <em>error</em>, tell the user the format you expect, such as "letters and digits joined by hyphens".</p>
+<p>The table shows what the check reports for some pairs, with the default map and with <code>MORE_LOOKALIKES</code> added (<code>{ ...LOOKALIKES, ...MORE_LOOKALIKES }</code> as the third argument). Each row is one stored code and one imported cell; the highlighted characters are the ones that differ or were added.</p>
+<div class="table">
+<table>
+<thead><tr><th>Stored</th><th>Imported</th><th>Default map</th><th>With <code>MORE_LOOKALIKES</code></th></tr></thead>
+<tbody>
+<tr class="ld" data-stored="SKU-10" data-imported="sku-10"><td><code>SKU-10</code></td><td><code>sku-10</code></td><td>match</td><td>match</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-IO"><td><code>SKU-10</code></td><td><code>SKU-<mark>IO</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="sku-lo"><td><code>SKU-10</code></td><td><code>sku-<mark>lo</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="AB-200" data-imported="AB-2OO"><td><code>AB-200</code></td><td><code>AB-2<mark>OO</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="BOX-7" data-imported="B0X-7"><td><code>BOX-7</code></td><td><code>B<mark>0</mark>X-7</code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-11" data-imported="SKU-L1"><td><code>SKU-11</code></td><td><code>SKU-<mark>L</mark>1</code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-5" data-imported="SKU-S"><td><code>SKU-5</code></td><td><code>SKU-<mark>S</mark></code></td><td>new</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="AB-8" data-imported="AB-B"><td><code>AB-8</code></td><td><code>AB-<mark>B</mark></code></td><td>new</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-00" data-imported="SKU-Q0"><td><code>SKU-00</code></td><td><code>SKU-<mark>Q</mark>0</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-01"><td><code>SKU-10</code></td><td><code>SKU-01</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-1O0"><td><code>SKU-10</code></td><td><code>SKU-1<mark>O</mark>0</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU 10"><td><code>SKU-10</code></td><td><code>SKU 10</code></td><td>error</td><td>error</td></tr>
+</tbody>
+</table>
+</div>
+<p>The last four rows are outside this check: Q and D are not in either map, swapped digits and an extra character change the key, and a space instead of a hyphen fails the format.</p>
+
+<h2>Step 4: check your own catalog once</h2>
+<p>If your catalog already has codes that differ only by these characters, an exact match can still be the wrong product. Run this once over your stored codes:</p>
+<pre><code>// Groups of stored codes that differ only by lookalike characters.
+function storedLookalikeGroups(stored, map = LOOKALIKES) {
+  const byKey = new Map(); // key -&gt; Set of codes
+  for (const value of stored) {
+    const code = String(value).trim().toUpperCase();
+    const key = lookalikeKey(code, map);
+    if (!byKey.has(key)) byKey.set(key, new Set());
+    byKey.get(key).add(code);
+  }
+  return [...byKey.values()].filter((group) =&gt; group.size &gt; 1).map((group) =&gt; [...group]);
+}
+
+storedLookalikeGroups([&quot;SKU-10&quot;, &quot;SKU-IO&quot;, &quot;sku-10&quot;, &quot;AB-200&quot;]);
+// [[&quot;SKU-10&quot;, &quot;SKU-IO&quot;]]
+</code></pre>
+<p>For each group, rename the codes if you can. If you cannot, show a warning for those codes even when an imported cell matches one exactly.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Case-insensitive codes only.</strong> The check treats <code>sku-10</code> and <code>SKU-10</code> as one code and returns the uppercased code. If upper- and lowercase codes are different products in your system, this check does not fit as written.</li>
+<li><strong>ASCII only.</strong> Full-width text such as <code>ＳＫＵ-10</code> and Unicode dashes such as <code>SKU–10</code> fail <code>CODE_PATTERN</code>. Clean them first with NFKC, as in our post on <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters</a>, and with <a href="../normalize-unicode-dashes-hyphen-javascript/"><code>normalizeDashes</code></a>. For Cyrillic or Greek letters that look Latin, see our post on <a href="../detect-lookalike-cyrillic-greek-letters-javascript/">lookalike letters</a>.</li>
+<li><strong>One character for one character.</strong> The map does not catch <code>rn</code> typed for <code>m</code>, missing or extra characters, or swapped digits. Our post on <a href="../find-lookalike-duplicate-emails-javascript/">lookalike duplicate emails</a> uses Unicode's confusables list, which covers more pairs but needs a large data file.</li>
+<li><strong>Numbers in spreadsheet cells.</strong> A cell that Excel shows as <code>0010</code> may hold the number 10 with a display format. SheetJS's <code>sheet_to_json</code> then returns <code>10</code>, which this check reads as the code <code>10</code>; pass <code>{ raw: false }</code> to get the text <code>"0010"</code> the user sees (checked in our tests with SheetJS 0.20.3). Other parsers have similar options. Read code columns as text.</li>
+<li><strong>Large catalogs.</strong> The function loads all stored codes into memory. For a large catalog, save <code>lookalikeKey(code)</code> in an indexed column next to each code and query it with the keys of the imported cells. If you change the map, recompute that column.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not run the lookalike check from this post.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. The lookalike check shown here is not in SheetSift yet; you are free to use the functions in this post in your own code.</p>
+
+</article>
+</div></main>
+<footer><div class="wrap"><span>SheetSift · a drop-in importer for messy Excel and CSV files</span><a href="../../#waitlist">Join the waitlist</a></div>
+<div class="wrap"><small>Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>, which does not track you across sites.</small></div></footer>
+<script>
+// Page view counter (GoatCounter). Only on the public site, so local runs and tests are never counted.
+if (location.hostname === "shoheitaro003.github.io") {
+  var gc = document.createElement("script");
+  gc.async = true; gc.src = "https://gc.zgo.at/count.js";
+  gc.setAttribute("data-goatcounter", "https://sheetsift.goatcounter.com/count");
+  document.body.appendChild(gc);
+}
+</script>
+</body>
+</html>

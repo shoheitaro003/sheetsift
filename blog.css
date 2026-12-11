@@ -40,6 +40,8 @@ pre{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;paddi
 pre code{background:none;padding:0;font:inherit}
 table{border-collapse:collapse;width:100%;font-size:.92rem}
 .table{overflow-x:auto;margin:0 0 22px}
+.table td code{white-space:nowrap}
+.table td code mark{background:var(--mark);color:#14181D;border-radius:2px;padding:0 1px}
 th,td{border:1px solid var(--rule);padding:8px 10px;text-align:left;vertical-align:top}
 th{background:var(--code-bg)}
 blockquote{margin:0 0 18px;padding:4px 0 4px 16px;border-left:3px solid var(--mark);color:var(--muted)}

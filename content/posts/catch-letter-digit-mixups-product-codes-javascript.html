@@ -1,0 +1,68 @@
+title: Find O vs 0 and I vs 1 mixups in product codes in JavaScript
+description: SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.
+date: 2026-12-11
+---
+<p>A customer imports an order file. Your catalog has <code>SKU-10</code>, but the file says <code>SKU-IO</code>: someone typed the letters I and O instead of the digits 1 and 0. The code is in a valid format and matches nothing, so your import either creates a new product or rejects the row as unknown, and nobody is told which code was probably meant.</p>
+{{code:LD_PROBLEM}}
+<p><strong>What you get:</strong> <code>checkProductCodes(codes, stored)</code>, about 50 lines of plain JavaScript, that sorts each imported cell into <em>match</em>, <em>lookalike</em>, <em>new</em> or <em>error</em>, and for each lookalike names the stored codes and the other cells in the file it resembles. It never changes a code by itself. Every result in this post is checked by <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our tests</a> (named <code>ld:</code>) in Node 22 and Chromium.</p>
+
+<h2>Step 1: a key that ignores the mixups</h2>
+<p>You cannot simply replace <code>O</code> with <code>0</code> in imported codes, because <code>BOX-7</code> may be a real code. Instead, compute a <em>lookalike key</em> for every code: uppercase it, then map the letters people type for digits to those digits. Two codes with the same key differ only by those characters, so one may be a typo for the other. The key is only for comparing; you keep saving the code as typed (uppercased).</p>
+{{code:LD_KEY}}
+<p>The default map is the rule Douglas Crockford uses for his Base32 encoding: its alphabet leaves out I and L because they "can be confused with 1" and O because it can be confused with 0, and when reading, "i and l will be treated as 1 and o will be treated as 0" (<a href="https://crockford.com/base32">crockford.com/base32</a>, page dated 2019-03-04, read 2026-12-11).</p>
+<p>The uppercase L is in the map because of lowercase input: <code>sku-lo</code> becomes <code>SKU-LO</code> before the map is applied. The cost is a false alarm when your catalog really has both <code>SKU-L1</code> and <code>SKU-11</code>, which is a pair worth a second look anyway. More generally, every code with an O, I or L has a lookalike in digits, so an imported <code>1OT-7</code> is reported against a stored <code>LOT-7</code> even when it is a real new code. If your format puts digits only in one part, such as after the hyphen, apply the map to that part only and you get fewer false alarms.</p>
+
+<h2>Step 2: check the imported column</h2>
+<p><code>checkProductCodes</code> works in three passes. It first indexes the stored codes by key, trimmed and uppercased (they are not checked against your format). It then cleans each cell: trims spaces, rejects empty cells and cells outside <code>CODE_PATTERN</code>, and uppercases the rest. Change <code>CODE_PATTERN</code> to your own format, for example to allow <code>_</code> or <code>.</code>. Last, it compares each code that is not stored with the stored codes and with the other new codes in the file that share its key.</p>
+{{code:LD_CHECK}}
+<p>An exact match (ignoring case) always wins: if the file says <code>SKU-IO</code> and your catalog has both <code>SKU-IO</code> and <code>SKU-10</code>, the cell is a <em>match</em>, even if the user meant <code>SKU-10</code>. Step 4 shows how to find such pairs in your catalog. A cell can resemble other cells in the file as well as stored codes, so both lists are returned. Exact repeats, such as <code>CD-11</code> on two order lines, are not lookalikes of each other.</p>
+<p>The format check runs on the trimmed text before <code>toUpperCase()</code>, because uppercasing can turn a non-ASCII letter into an ASCII one: the Turkish dotless <code>ı</code> (U+0131) becomes <code>I</code>, so <code>skuı0</code> would otherwise pass as <code>SKUI0</code>.</p>
+{{code:LD_EXAMPLE}}
+<p>The indexes in <code>similarCells</code> are positions in <code>codes</code>, counted from 0. Cells 3 and 5 are the same code, so each lists only cell 4; cell 4 lists both. When none of the spellings is stored, as here, you cannot know which one is right: ask the user to pick one, and show how many rows use each spelling, so the user can see which spelling the file mostly uses.</p>
+
+<h2>Step 3: tell the user</h2>
+<p>Show a <em>lookalike</em> as a warning the user must confirm or fix, not as an error: <code>SKU-IO</code> may be a new product. The message names the code it resembles and the spreadsheet row, so the user can compare the two:</p>
+{{code:LD_MESSAGE}}
+<p><code>headerRows</code> turns an index into the row number Excel shows. Pass the number of rows above your data, including any title rows your parser skipped. A code that repeats on many order lines is named once, with its first <code>maxRows</code> rows and a count of the rest. For other statuses the function returns an empty string; for an <em>error</em>, tell the user the format you expect, such as "letters and digits joined by hyphens".</p>
+<p>The table shows what the check reports for some pairs, with the default map and with <code>MORE_LOOKALIKES</code> added (<code>{ ...LOOKALIKES, ...MORE_LOOKALIKES }</code> as the third argument). Each row is one stored code and one imported cell; the highlighted characters are the ones that differ or were added.</p>
+<div class="table">
+<table>
+<thead><tr><th>Stored</th><th>Imported</th><th>Default map</th><th>With <code>MORE_LOOKALIKES</code></th></tr></thead>
+<tbody>
+<tr class="ld" data-stored="SKU-10" data-imported="sku-10"><td><code>SKU-10</code></td><td><code>sku-10</code></td><td>match</td><td>match</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-IO"><td><code>SKU-10</code></td><td><code>SKU-<mark>IO</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="sku-lo"><td><code>SKU-10</code></td><td><code>sku-<mark>lo</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="AB-200" data-imported="AB-2OO"><td><code>AB-200</code></td><td><code>AB-2<mark>OO</mark></code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="BOX-7" data-imported="B0X-7"><td><code>BOX-7</code></td><td><code>B<mark>0</mark>X-7</code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-11" data-imported="SKU-L1"><td><code>SKU-11</code></td><td><code>SKU-<mark>L</mark>1</code></td><td>lookalike</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-5" data-imported="SKU-S"><td><code>SKU-5</code></td><td><code>SKU-<mark>S</mark></code></td><td>new</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="AB-8" data-imported="AB-B"><td><code>AB-8</code></td><td><code>AB-<mark>B</mark></code></td><td>new</td><td>lookalike</td></tr>
+<tr class="ld" data-stored="SKU-00" data-imported="SKU-Q0"><td><code>SKU-00</code></td><td><code>SKU-<mark>Q</mark>0</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-01"><td><code>SKU-10</code></td><td><code>SKU-01</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU-1O0"><td><code>SKU-10</code></td><td><code>SKU-1<mark>O</mark>0</code></td><td>new</td><td>new</td></tr>
+<tr class="ld" data-stored="SKU-10" data-imported="SKU 10"><td><code>SKU-10</code></td><td><code>SKU 10</code></td><td>error</td><td>error</td></tr>
+</tbody>
+</table>
+</div>
+<p>The last four rows are outside this check: Q and D are not in either map, swapped digits and an extra character change the key, and a space instead of a hyphen fails the format.</p>
+
+<h2>Step 4: check your own catalog once</h2>
+<p>If your catalog already has codes that differ only by these characters, an exact match can still be the wrong product. Run this once over your stored codes:</p>
+{{code:LD_GROUPS}}
+<p>For each group, rename the codes if you can. If you cannot, show a warning for those codes even when an imported cell matches one exactly.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Case-insensitive codes only.</strong> The check treats <code>sku-10</code> and <code>SKU-10</code> as one code and returns the uppercased code. If upper- and lowercase codes are different products in your system, this check does not fit as written.</li>
+<li><strong>ASCII only.</strong> Full-width text such as <code>ＳＫＵ-10</code> and Unicode dashes such as <code>SKU–10</code> fail <code>CODE_PATTERN</code>. Clean them first with NFKC, as in our post on <a href="../find-invisible-characters-csv-excel-javascript/">invisible characters</a>, and with <a href="../normalize-unicode-dashes-hyphen-javascript/"><code>normalizeDashes</code></a>. For Cyrillic or Greek letters that look Latin, see our post on <a href="../detect-lookalike-cyrillic-greek-letters-javascript/">lookalike letters</a>.</li>
+<li><strong>One character for one character.</strong> The map does not catch <code>rn</code> typed for <code>m</code>, missing or extra characters, or swapped digits. Our post on <a href="../find-lookalike-duplicate-emails-javascript/">lookalike duplicate emails</a> uses Unicode's confusables list, which covers more pairs but needs a large data file.</li>
+<li><strong>Numbers in spreadsheet cells.</strong> A cell that Excel shows as <code>0010</code> may hold the number 10 with a display format. SheetJS's <code>sheet_to_json</code> then returns <code>10</code>, which this check reads as the code <code>10</code>; pass <code>{ raw: false }</code> to get the text <code>"0010"</code> the user sees (checked in our tests with SheetJS 0.20.3). Other parsers have similar options. Read code columns as text.</li>
+<li><strong>Large catalogs.</strong> The function loads all stored codes into memory. For a large catalog, save <code>lookalikeKey(code)</code> in an indexed column next to each code and query it with the keys of the imported cells. If you change the map, recompute that column.</li>
+</ul>
+
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not run the lookalike check from this post.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. The lookalike check shown here is not in SheetSift yet; you are free to use the functions in this post in your own code.</p>

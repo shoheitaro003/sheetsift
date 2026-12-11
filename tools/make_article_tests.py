@@ -2232,4 +2232,161 @@ ND_TESTS = ND_TESTS.replace("%%ND_TABLE_JSON%%", _json.dumps(_nd_table))
 ND_TESTS = ND_TESTS.replace("%%ND_ALL_JSON%%", _json.dumps([globals()[k] for k in _nd_names]))
 assert "%%" not in ND_TESTS
 out += ND_TESTS
+
+# --- blog/catch-letter-digit-mixups-product-codes-javascript ---
+_ld_names = ["LD_PROBLEM", "LD_KEY", "LD_CHECK", "LD_EXAMPLE", "LD_MESSAGE", "LD_GROUPS"]
+_ld_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/catch-letter-digit-mixups-product-codes-javascript.html")).read()
+_ld_table = []
+for _st, _im, _row in _re.findall(r'<tr class="ld" data-stored="([^"]*)" data-imported="([^"]*)">(.*?)</tr>', _ld_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    assert _cells[0] == _st and _cells[1] == _im, (_st, _im, _cells)
+    _ld_table.append([_st, _im, _cells[2], _cells[3]])
+assert len(_ld_table) == 12, len(_ld_table)
+LD_TESTS = r"""
+// --- blog/catch-letter-digit-mixups-product-codes-javascript ---
+{
+%%LD_KEY%%
+%%LD_CHECK%%
+const ldSrc = %%LD_KEY_JSON%% + "\n" + %%LD_CHECK_JSON%%;
+const ldMore = { ...LOOKALIKES, ...MORE_LOOKALIKES };
+const ldStatus = (imported, stored, map) => checkProductCodes([imported], [stored], map)[0].status;
+
+ok("ld: the problem lines give what the comment says", () => {
+  const src = %%LD_PROBLEM_JSON%%;
+  assert.deepStrictEqual(new Function(src.replace(/\nimported\.filter/, "\nreturn imported.filter"))(), []);
+  for (const code of ["SKU-IO", "sku-lo"]) assert.strictEqual(lookalikeKey(code), lookalikeKey("SKU-10"));
+  assert.strictEqual(lookalikeKey("AB-2OO"), lookalikeKey("AB-200"));
+});
+ok("ld: lookalikeKey", () => {
+  assert.strictEqual(lookalikeKey("sku-lo"), "SKU-10");
+  assert.strictEqual(lookalikeKey("BOX-7"), "B0X-7");
+  assert.strictEqual(lookalikeKey("SKU-L1"), "SKU-11");
+  assert.strictEqual(lookalikeKey("i"), "1");
+  assert.strictEqual(lookalikeKey("SKU-5"), "SKU-5");
+  assert.strictEqual(lookalikeKey("SB-Z", ldMore), "58-2");
+  assert.strictEqual(lookalikeKey("Q-D"), "Q-D");
+  assert.strictEqual(lookalikeKey(""), "");
+  // Idempotent and case-blind, so stored and imported codes compare by one rule.
+  for (const c of ["sku-lo", "AB-2OO", "BOX-7", "zz-sb-1", "a"]) {
+    for (const m of [LOOKALIKES, ldMore]) {
+      assert.strictEqual(lookalikeKey(lookalikeKey(c, m), m), lookalikeKey(c, m), c);
+      assert.strictEqual(lookalikeKey(c.toLowerCase(), m), lookalikeKey(c.toUpperCase(), m), c);
+    }
+  }
+  // The map keys are uppercase ASCII letters and the values digits.
+  for (const m of [LOOKALIKES, MORE_LOOKALIKES]) for (const [k, v] of Object.entries(m)) assert(/^[A-Z]$/.test(k) && /^[0-9]$/.test(v));
+});
+ok("ld: example prints what the comments say", () => {
+  const src = %%LD_EXAMPLE_JSON%%;
+  const lines = [];
+  new Function("checkProductCodes", "console", src)(checkProductCodes, { log: (...a) => lines.push(a.join(" ")) });
+  const want = src.split("\n").filter((l) => /^\/\/ \d/.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(want.length, 8);
+  assert.deepStrictEqual(lines, want);
+});
+ok("ld: message example gives what the comments say", () => {
+  const src = %%LD_EXAMPLE_JSON%%.split("\n\ncheckProductCodes(")[0] + "\n" + %%LD_MESSAGE_JSON%%;
+  const out = new Function("checkProductCodes", src.replace(/\nlookalikeMessage\(results\[1\], results\);/, "\nconst a = lookalikeMessage(results[1], results);").replace(/\nlookalikeMessage\(results\[4\], results\);/, "\nconst b = lookalikeMessage(results[4], results);") + "\nreturn [a, b, lookalikeMessage];")(checkProductCodes);
+  const want = %%LD_MESSAGE_JSON%%.split("\n").filter((l) => l.startsWith('// "')).map((l) => JSON.parse(l.slice(3)));
+  assert.deepStrictEqual(out.slice(0, 2), want);
+  // With two title rows above the header, cell 0 is row 4.
+  assert.match(out[2]({ code: "X", status: "lookalike", similarStored: [], similarCells: [0] }, [{ code: "CD-11" }], 3), /CD-11 in row 4\./);
+  // Other statuses give no message instead of throwing.
+  for (const r of checkProductCodes(["SKU-10", "NEW-1", ""], ["SKU-10"])) assert.strictEqual(out[2](r, []), "");
+  // A code on many rows is named once; lowercase spellings join their uppercase code.
+  const many = ["CD-1L", ...Array(300).fill("CD-11"), "cd-11", "CD-I1"];
+  const res = checkProductCodes(many, []);
+  assert.strictEqual(out[2](res[0], res), "CD-1L looks like CD-11 in rows 3, 4, 5 and 298 more, CD-I1 in row 304. Check that it is the code you mean.");
+  assert.strictEqual(out[2](res[0], res, 1, 500).match(/, /g).length, 301);
+  assert.strictEqual(out[2]({ code: "A", status: "lookalike", similarStored: ["B", "C"], similarCells: [] }, []), "A looks like existing code B, existing code C. Check that it is the code you mean.");
+});
+ok("ld: SheetJS gives a number for a cell shown as 0010 unless raw: false", () => {
+  const X = require(process.env.XLSX_MODULE || "xlsx");
+  const sheet = { "!ref": "A1:A2", A1: { t: "s", v: "Code" }, A2: { t: "n", v: 10, z: "0000" } };
+  assert.deepStrictEqual(X.utils.sheet_to_json(sheet), [{ Code: 10 }]);
+  assert.deepStrictEqual(X.utils.sheet_to_json(sheet, { raw: false }), [{ Code: "0010" }]);
+  assert.deepStrictEqual(checkProductCodes([10], ["10", "0010"]), [{ code: "10", status: "match" }]);
+  assert.deepStrictEqual(checkProductCodes(["0010"], ["10", "0010"]), [{ code: "0010", status: "match" }]);
+});
+ok("ld: every table row matches the code", () => {
+  for (const [stored, imported, def, more] of %%LD_TABLE_JSON%%) {
+    assert.strictEqual(ldStatus(imported, stored), def, stored + " / " + imported);
+    assert.strictEqual(ldStatus(imported, stored, ldMore), more, stored + " / " + imported + " (more)");
+  }
+});
+ok("ld: rejects what it must", () => {
+  const r = (v) => checkProductCodes([v], ["SKU-10"])[0];
+  assert.deepStrictEqual(r(""), { status: "error", message: "empty" });
+  assert.deepStrictEqual(r("   "), { status: "error", message: "empty" });
+  assert.deepStrictEqual(r(null), { status: "error", message: "empty" });
+  assert.deepStrictEqual(r(undefined), { status: "error", message: "empty" });
+  assert.deepStrictEqual(r("\u00a0"), { status: "error", message: "empty" });
+  for (const bad of ["SKU 10", "SKU--10", "-SKU", "SKU-", "sku\u01310", "sku-\u0131o", "\uff33\uff2b\uff35-10", "SKU\u201310", "SKU-1\u200b0", "SKU_10", "SKU-1\u039f"]) {
+    assert.deepStrictEqual(r(bad), { status: "error", message: "not a valid code" }, JSON.stringify(bad));
+  }
+  // Why the pattern runs before toUpperCase: the dotless i uppercases to ASCII I.
+  assert.strictEqual("sku\u01310".toUpperCase(), "SKUI0");
+  assert(CODE_PATTERN.test("SKUI0") && !CODE_PATTERN.test("sku\u01310"));
+  // Trimmed and uppercased; numbers from spreadsheet cells are accepted.
+  assert.deepStrictEqual(r("  sku-10 "), { code: "SKU-10", status: "match" });
+  assert.deepStrictEqual(checkProductCodes([123], []), [{ code: "123", status: "new" }]);
+  assert.deepStrictEqual(checkProductCodes([], ["SKU-10"]), []);
+});
+ok("ld: matches, lookalikes and repeats", () => {
+  // Exact match wins even when a stored lookalike exists.
+  assert.deepStrictEqual(checkProductCodes(["SKU-IO"], ["SKU-10", "SKU-IO"]), [{ code: "SKU-IO", status: "match" }]);
+  assert.deepStrictEqual(checkProductCodes(["SKU-1O"], ["SKU-10", "SKU-IO"]), [{ code: "SKU-1O", status: "lookalike", similarStored: ["SKU-10", "SKU-IO"], similarCells: [] }]);
+  // Stored codes are trimmed and listed once.
+  assert.deepStrictEqual(checkProductCodes(["SKU-10"], [" SKU-10 "]), [{ code: "SKU-10", status: "match" }]);
+  assert.deepStrictEqual(checkProductCodes(["SKU-1O"], ["sku-10", "SKU-10", " SKU-10"])[0].similarStored, ["SKU-10"]);
+  // Letter-heavy codes: every O, I or L is a candidate.
+  assert.strictEqual(checkProductCodes(["1OT-7"], ["LOT-7"])[0].status, "lookalike");
+  // Stored codes in any case.
+  assert.deepStrictEqual(checkProductCodes(["sku-10"], ["Sku-10"]), [{ code: "SKU-10", status: "match" }]);
+  // Exact repeats of a new code are new, not lookalikes.
+  assert.deepStrictEqual(checkProductCodes(["NEW-1", "new-1"], []), [{ code: "NEW-1", status: "new" }, { code: "NEW-1", status: "new" }]);
+  // A matched cell is not listed as a similar cell of a lookalike.
+  assert.deepStrictEqual(checkProductCodes(["SKU-10", "SKU-IO"], ["SKU-10"])[1], { code: "SKU-IO", status: "lookalike", similarStored: ["SKU-10"], similarCells: [] });
+  // Both stored and in-file lookalikes are returned.
+  assert.deepStrictEqual(checkProductCodes(["SKU-IO", "SKU-1O"], ["SKU-10"])[0], { code: "SKU-IO", status: "lookalike", similarStored: ["SKU-10"], similarCells: [1] });
+  // Error cells do not take part.
+  assert.deepStrictEqual(checkProductCodes(["", "AB-1"], [])[1], { code: "AB-1", status: "new" });
+  // The default map is what the post says.
+  assert.deepStrictEqual(LOOKALIKES, { O: "0", I: "1", L: "1" });
+  assert.deepStrictEqual(MORE_LOOKALIKES, { S: "5", B: "8", Z: "2" });
+});
+ok("ld: storedLookalikeGroups example and edge cases", () => {
+  const src = %%LD_GROUPS_JSON%%;
+  const fn = new Function("lookalikeKey", "LOOKALIKES", src.split("\n\nstoredLookalikeGroups(")[0] + "\nreturn storedLookalikeGroups;")(lookalikeKey, LOOKALIKES);
+  assert(src.includes('storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);\n// [["SKU-10", "SKU-IO"]]'));
+  assert.deepStrictEqual(fn(["SKU-10", "SKU-IO", "sku-10", "AB-200"]), [["SKU-10", "SKU-IO"]]);
+  assert.deepStrictEqual(fn([]), []);
+  assert.deepStrictEqual(fn(["A-5", "A-S"]), []);
+  assert.deepStrictEqual(fn([" SKU-10", "sku-1o "]), [["SKU-10", "SKU-1O"]]);
+  assert.deepStrictEqual(fn(["A-5", "A-S"], { ...LOOKALIKES, ...MORE_LOOKALIKES }), [["A-5", "A-S"]]);
+});
+ok("ld: same results in Chromium", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { if (process.env.CI) throw e; console.log("SKIP ld chromium (no playwright)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const codes = ["sku-10", "SKU-IO", "B0X-7", "CD-11", "cd-1l", "CD-11", "", "SKU 10", "sku\u01310", null, 123];
+    const stored = ["SKU-10", "AB-200", "BOX-7"];
+    const got = await page.evaluate(([src, codes, stored]) => new Function(src + "\nreturn checkProductCodes;")()(codes, stored), [ldSrc, codes, stored]);
+    assert.deepStrictEqual(got, checkProductCodes(codes, stored));
+  } finally { await browser.close(); }
+});
+ok("ld: snippets have no invisible or non-ASCII characters", () => {
+  for (const s of %%LD_ALL_JSON%%) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+});
+}
+"""
+for _k in _ld_names:
+    LD_TESTS = LD_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    LD_TESTS = LD_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+LD_TESTS = LD_TESTS.replace("%%LD_TABLE_JSON%%", _json.dumps(_ld_table))
+LD_TESTS = LD_TESTS.replace("%%LD_ALL_JSON%%", _json.dumps([globals()[k] for k in _ld_names]))
+assert "%%" not in LD_TESTS
+out += LD_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

@@ -1900,3 +1900,139 @@ const naive = (code) => code.replace(/\p{Dash}/gu, "-");
 naive("SKU\u30fc10"); // "SKU\u30fc10" - unchanged
 naive("AB\u301c12");  // "AB-12"
 '''
+
+# --- blog/catch-letter-digit-mixups-product-codes-javascript ---
+LD_PROBLEM = r'''const stored = ["SKU-10", "AB-200"];
+const imported = ["SKU-IO", "sku-lo", "AB-2OO"]; // letters I, l and O, not digits
+
+imported.filter((code) => stored.includes(code.toUpperCase())); // [] - none match
+'''
+
+LD_KEY = r'''// Letters people type for a digit. Codes are compared in uppercase,
+// so a lowercase l (which looks like 1) arrives here as "L".
+const LOOKALIKES = { O: "0", I: "1", L: "1" };
+
+// Opt-in: S, B and Z are common letters in codes, so these pairs give more
+// false alarms. Add them when you see these mixups in your own files.
+const MORE_LOOKALIKES = { S: "5", B: "8", Z: "2" };
+
+// Codes that differ only by lookalike characters get the same key.
+// Use it to compare codes, never to save or show them.
+function lookalikeKey(code, map = LOOKALIKES) {
+  return [...code.toUpperCase()].map((char) => map[char] ?? char).join("");
+}
+'''
+
+LD_CHECK = r'''// Your code format: ASCII letters and digits in groups joined by single hyphens.
+const CODE_PATTERN = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;
+
+// codes: the cells of the imported code column, in file order.
+// stored: the codes already in your database.
+// Returns one result per cell, in the same order, with a status:
+//   "match"     - the code is stored (ignoring case)
+//   "lookalike" - not stored, but looks like a stored code or another cell's code
+//   "new"       - not stored and looks like nothing else
+//   "error"     - empty, or not in your code format
+function checkProductCodes(codes, stored, map = LOOKALIKES) {
+  const storedCodes = new Set();
+  const storedByKey = new Map(); // key -> stored codes with that key
+  for (const value of stored) {
+    const code = String(value).trim().toUpperCase();
+    if (storedCodes.has(code)) continue;
+    storedCodes.add(code);
+    const key = lookalikeKey(code, map);
+    if (!storedByKey.has(key)) storedByKey.set(key, []);
+    storedByKey.get(key).push(code);
+  }
+
+  const cells = codes.map((value) => {
+    const typed = String(value ?? "").trim();
+    if (typed === "") return { status: "error", message: "empty" };
+    // Test the format before uppercasing: toUpperCase turns some
+    // non-ASCII letters, such as the dotless "\u0131", into ASCII ones.
+    if (!CODE_PATTERN.test(typed)) return { status: "error", message: "not a valid code" };
+    return { code: typed.toUpperCase() };
+  });
+
+  // Cells whose code is not stored, grouped by key, to compare them with each other.
+  const newByKey = new Map(); // key -> indexes into codes
+  cells.forEach((cell, index) => {
+    if (cell.status || storedCodes.has(cell.code)) return;
+    const key = lookalikeKey(cell.code, map);
+    if (!newByKey.has(key)) newByKey.set(key, []);
+    newByKey.get(key).push(index);
+  });
+
+  return cells.map((cell) => {
+    if (cell.status) return cell;
+    const { code } = cell;
+    if (storedCodes.has(code)) return { code, status: "match" };
+    const key = lookalikeKey(code, map);
+    const similarStored = storedByKey.get(key) ?? [];
+    // Other cells spelled differently; exact repeats of this code are not listed.
+    const similarCells = newByKey.get(key).filter((other) => cells[other].code !== code);
+    if (similarStored.length === 0 && similarCells.length === 0) return { code, status: "new" };
+    return { code, status: "lookalike", similarStored, similarCells };
+  });
+}
+'''
+
+LD_EXAMPLE = r'''const stored = ["SKU-10", "AB-200", "BOX-7"];
+const column = ["sku-10", "SKU-IO", "B0X-7", "CD-11", "cd-1l", "CD-11", "", "SKU 10"];
+
+checkProductCodes(column, stored).forEach((result, index) => {
+  console.log(index, JSON.stringify(result));
+});
+// 0 {"code":"SKU-10","status":"match"}
+// 1 {"code":"SKU-IO","status":"lookalike","similarStored":["SKU-10"],"similarCells":[]}
+// 2 {"code":"B0X-7","status":"lookalike","similarStored":["BOX-7"],"similarCells":[]}
+// 3 {"code":"CD-11","status":"lookalike","similarStored":[],"similarCells":[4]}
+// 4 {"code":"CD-1L","status":"lookalike","similarStored":[],"similarCells":[3,5]}
+// 5 {"code":"CD-11","status":"lookalike","similarStored":[],"similarCells":[4]}
+// 6 {"status":"error","message":"empty"}
+// 7 {"status":"error","message":"not a valid code"}
+'''
+
+LD_MESSAGE = r'''// headerRows: rows above the data in the file, so messages use the row
+// numbers the user sees in Excel (index 0 with one header row is row 2).
+// A code repeated on many rows is named once, with at most maxRows rows.
+// results: everything checkProductCodes returned; result: one lookalike among them.
+function lookalikeMessage(result, results, headerRows = 1, maxRows = 3) {
+  if (result.status !== "lookalike") return "";
+  const rowsByCode = new Map(); // other code -> its row numbers
+  for (const index of result.similarCells) {
+    const code = results[index].code;
+    if (!rowsByCode.has(code)) rowsByCode.set(code, []);
+    rowsByCode.get(code).push(index + headerRows + 1);
+  }
+  const parts = result.similarStored.map((code) => `existing code ${code}`);
+  for (const [code, rows] of rowsByCode) {
+    const more = rows.length > maxRows ? ` and ${rows.length - maxRows} more` : "";
+    const label = rows.length > 1 ? "rows" : "row";
+    parts.push(`${code} in ${label} ${rows.slice(0, maxRows).join(", ")}${more}`);
+  }
+  return `${result.code} looks like ${parts.join(", ")}. Check that it is the code you mean.`;
+}
+
+const results = checkProductCodes(column, stored);
+lookalikeMessage(results[1], results);
+// "SKU-IO looks like existing code SKU-10. Check that it is the code you mean."
+lookalikeMessage(results[4], results);
+// "CD-1L looks like CD-11 in rows 5, 7. Check that it is the code you mean."
+'''
+
+LD_GROUPS = r'''// Groups of stored codes that differ only by lookalike characters.
+function storedLookalikeGroups(stored, map = LOOKALIKES) {
+  const byKey = new Map(); // key -> Set of codes
+  for (const value of stored) {
+    const code = String(value).trim().toUpperCase();
+    const key = lookalikeKey(code, map);
+    if (!byKey.has(key)) byKey.set(key, new Set());
+    byKey.get(key).add(code);
+  }
+  return [...byKey.values()].filter((group) => group.size > 1).map((group) => [...group]);
+}
+
+storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);
+// [["SKU-10", "SKU-IO"]]
+'''
