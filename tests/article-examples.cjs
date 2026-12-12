@@ -3767,20 +3767,24 @@ ok("fi: the problem lines give what the comments say", () => {
   assert.strictEqual(fiRead(csv).B2.f, "1+2");
 });
 ok("fi: SheetJS snippet gives what the comments say", () => {
-  const src = "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2; // { t: \"n\", f: \"1+2\" }: a formula, with no value\nsheet.A3; // 0.18.5: a formula, like A2. 0.20.3: { t: \"s\", v: \"=1+2\" }\nsheet.A4; // { t: \"s\", v: \"'=1+2\" }: text in both versions\n".replace('import * as XLSX from "xlsx";\n', "");
-  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nsheet\.A4;.*\n?$/, "\nreturn sheet;");
+  const src = "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2.f; // \"1+2\": read as a formula\nsheet.A3.f; // \"1+2\": the quotes did not change that\nsheet.A4;   // { t: \"s\", v: \"'=1+2\" }: text, no formula\n".replace('import * as XLSX from "xlsx";\n', "");
+  const body = src.replace(/\nsheet\.A2\.f;.*\nsheet\.A3\.f;.*\nsheet\.A4; .*\n?$/, "\nreturn sheet;");
   assert.notStrictEqual(body, src);
   const sheet = new Function("XLSX", body)(fiX);
   console.log("  (SheetJS " + fiX.version + ") " + JSON.stringify([sheet.A2, sheet.A3, sheet.A4]));
-  const formula = (c) => { assert.strictEqual(c.t, "n"); assert.strictEqual(c.f, "1+2"); assert.strictEqual(c.v, undefined); };
-  const text = (c, v) => { assert.strictEqual(c.t, "s"); assert.strictEqual(c.v, v); assert.strictEqual(c.f, undefined); };
-  formula(sheet.A2);
-  if (fiX.version === "0.18.5") formula(sheet.A3);
-  else { assert.strictEqual(fiX.version, "0.20.3"); text(sheet.A3, "=1+2"); }
-  text(sheet.A4, "'=1+2");
-  // The Limits section: sheet_to_json gives an empty cell for the formula, with no error.
+  assert.strictEqual(sheet.A2.f, "1+2");
+  assert.strictEqual(sheet.A3.f, "1+2");
+  assert.strictEqual(sheet.A4.t, "s"); assert.strictEqual(sheet.A4.v, "'=1+2"); assert.strictEqual(sheet.A4.f, undefined);
+  // The Limits section: 0.18.5 keeps no value, so sheet_to_json gives an empty cell; 0.20.3 keeps the text.
   const rows = fiX.utils.sheet_to_json(sheet, { header: 1, defval: null });
-  assert.deepStrictEqual(rows[1], [null]);
+  if (fiX.version === "0.18.5") {
+    for (const c of [sheet.A2, sheet.A3]) assert.strictEqual(c.v, undefined);
+    assert.deepStrictEqual(rows.slice(1, 3), [[null], [null]]);
+  } else {
+    assert.strictEqual(fiX.version, "0.20.3");
+    for (const c of [sheet.A2, sheet.A3]) { assert.strictEqual(c.t, "s"); assert.strictEqual(c.v, "=1+2"); }
+    assert.deepStrictEqual(rows.slice(1, 3), [["=1+2"], ["=1+2"]]);
+  }
 });
 ok("fi: escapeFormula and unescapeFormula", () => {
   for (const t of fiStrings) {
@@ -3884,6 +3888,6 @@ ok("fi: same results in Chromium", async () => {
   } finally { await browser.close(); }
 });
 ok("fi: snippets have no invisible or non-ASCII characters", () => {
-  for (const s of ["// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n", "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n", "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n", "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n", "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n", "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2; // { t: \"n\", f: \"1+2\" }: a formula, with no value\nsheet.A3; // 0.18.5: a formula, like A2. 0.20.3: { t: \"s\", v: \"=1+2\" }\nsheet.A4; // { t: \"s\", v: \"'=1+2\" }: text in both versions\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+  for (const s of ["// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n", "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n", "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n", "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n", "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n", "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2.f; // \"1+2\": read as a formula\nsheet.A3.f; // \"1+2\": the quotes did not change that\nsheet.A4;   // { t: \"s\", v: \"'=1+2\" }: text, no formula\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
 });
 }

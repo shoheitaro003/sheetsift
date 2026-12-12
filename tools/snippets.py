@@ -2102,7 +2102,7 @@ FI_SHEETJS = r'''import * as XLSX from "xlsx";
 
 const csv = 'Note\r\n=1+2\r\n"=1+2"\r\n"\'=1+2"\r\n';
 const sheet = XLSX.read(csv, { type: "string" }).Sheets.Sheet1;
-sheet.A2; // { t: "n", f: "1+2" }: a formula, with no value
-sheet.A3; // 0.18.5: a formula, like A2. 0.20.3: { t: "s", v: "=1+2" }
-sheet.A4; // { t: "s", v: "'=1+2" }: text in both versions
+sheet.A2.f; // "1+2": read as a formula
+sheet.A3.f; // "1+2": the quotes did not change that
+sheet.A4;   // { t: "s", v: "'=1+2" }: text, no formula
 '''

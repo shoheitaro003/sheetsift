@@ -2419,19 +2419,23 @@ ok("fi: the problem lines give what the comments say", () => {
 });
 ok("fi: SheetJS snippet gives what the comments say", () => {
   const src = %%FI_SHEETJS_JSON%%.replace('import * as XLSX from "xlsx";\n', "");
-  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nsheet\.A4;.*\n?$/, "\nreturn sheet;");
+  const body = src.replace(/\nsheet\.A2\.f;.*\nsheet\.A3\.f;.*\nsheet\.A4; .*\n?$/, "\nreturn sheet;");
   assert.notStrictEqual(body, src);
   const sheet = new Function("XLSX", body)(fiX);
   console.log("  (SheetJS " + fiX.version + ") " + JSON.stringify([sheet.A2, sheet.A3, sheet.A4]));
-  const formula = (c) => { assert.strictEqual(c.t, "n"); assert.strictEqual(c.f, "1+2"); assert.strictEqual(c.v, undefined); };
-  const text = (c, v) => { assert.strictEqual(c.t, "s"); assert.strictEqual(c.v, v); assert.strictEqual(c.f, undefined); };
-  formula(sheet.A2);
-  if (fiX.version === "0.18.5") formula(sheet.A3);
-  else { assert.strictEqual(fiX.version, "0.20.3"); text(sheet.A3, "=1+2"); }
-  text(sheet.A4, "'=1+2");
-  // The Limits section: sheet_to_json gives an empty cell for the formula, with no error.
+  assert.strictEqual(sheet.A2.f, "1+2");
+  assert.strictEqual(sheet.A3.f, "1+2");
+  assert.strictEqual(sheet.A4.t, "s"); assert.strictEqual(sheet.A4.v, "'=1+2"); assert.strictEqual(sheet.A4.f, undefined);
+  // The Limits section: 0.18.5 keeps no value, so sheet_to_json gives an empty cell; 0.20.3 keeps the text.
   const rows = fiX.utils.sheet_to_json(sheet, { header: 1, defval: null });
-  assert.deepStrictEqual(rows[1], [null]);
+  if (fiX.version === "0.18.5") {
+    for (const c of [sheet.A2, sheet.A3]) assert.strictEqual(c.v, undefined);
+    assert.deepStrictEqual(rows.slice(1, 3), [[null], [null]]);
+  } else {
+    assert.strictEqual(fiX.version, "0.20.3");
+    for (const c of [sheet.A2, sheet.A3]) { assert.strictEqual(c.t, "s"); assert.strictEqual(c.v, "=1+2"); }
+    assert.deepStrictEqual(rows.slice(1, 3), [["=1+2"], ["=1+2"]]);
+  }
 });
 ok("fi: escapeFormula and unescapeFormula", () => {
   for (const t of fiStrings) {
