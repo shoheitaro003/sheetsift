@@ -25,6 +25,7 @@
 <h1>The SheetSift blog</h1>
 <p class="meta">Practical notes on importing the spreadsheets real customers send.</p>
 <ul class="posts">
+<li><a href="escape-csv-formula-injection-javascript/">Prevent CSV formula injection when exporting in JavaScript</a><p>User text like =1+2 or @SUM(A1) becomes a formula when your CSV export is opened in a spreadsheet. A tested JavaScript escape and the matching unescape.</p></li>
 <li><a href="catch-letter-digit-mixups-product-codes-javascript/">Find O vs 0 and I vs 1 mixups in product codes in JavaScript</a><p>SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.</p></li>
 <li><a href="normalize-unicode-dashes-hyphen-javascript/">Normalize Unicode dashes to a hyphen in JavaScript</a><p>En dash, minus sign, full-width hyphen, Japanese ー: tested JavaScript that turns lookalike dashes in SKUs and IDs into a hyphen and flags the rest.</p></li>
 <li><a href="find-lookalike-duplicate-emails-javascript/">Find lookalike duplicate emails in imports with JavaScript</a><p>A Cyrillic &quot;а&quot; or &quot;rn&quot; typed for &quot;m&quot; gets a duplicate email past your import check. Tested JavaScript that finds them with Unicode&#x27;s confusables.txt.</p></li>

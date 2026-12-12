@@ -2036,3 +2036,73 @@ function storedLookalikeGroups(stored, map = LOOKALIKES) {
 storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);
 // [["SKU-10", "SKU-IO"]]
 '''
+
+# --- blog/escape-csv-formula-injection-javascript ---
+FI_PROBLEM = r'''// A naive export: each value goes into the file as the user typed it.
+const rows = [["Name", "Note"], ["Ana", "=1+2"]];
+const csv = rows.map((row) => row.join(",")).join("\r\n");
+// Name,Note
+// Ana,=1+2
+'''
+
+FI_ESCAPE = r'''// First characters that make a spreadsheet read a cell as a formula,
+// from OWASP's list: = + - @, tab and carriage return.
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+// Puts a single quote in front of text that could be read as a formula.
+// Text that already starts with a quote gets one too, so that
+// unescapeFormula (step 3) can always undo this exactly.
+function escapeFormula(text) {
+  return FORMULA_START.test(text) || text.startsWith("'") ? "'" + text : text;
+}
+'''
+
+FI_CSV = r'''// One value to one CSV field. Strings are escaped. Finite numbers are
+// written as JavaScript prints them, so -5 stays a number. Anything else
+// throws: convert dates and booleans to text yourself, in the format
+// your users expect.
+function csvField(value) {
+  let text;
+  if (value === null || value === undefined) text = "";
+  else if (typeof value === "string") text = escapeFormula(value);
+  else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
+  else throw new TypeError("Cannot write this value to CSV: " + String(value));
+  // Quote every field and double the quotes inside it, so a separator,
+  // quote or line break in the value cannot start a new cell.
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function toCsv(rows, separator = ",") {
+  return rows.map((row) => row.map(csvField).join(separator)).join("\r\n") + "\r\n";
+}
+'''
+
+FI_EXAMPLE = r'''const rows = [
+  ["Name", "Note", "Balance"],
+  ["Ana", "=1+2", -5],
+  ["Ben", "+81 3 1234 5678", 12.5],
+  ["Cy", 'Said "hi", then left', null],
+];
+console.log(toCsv(rows));
+// "Name","Note","Balance"
+// "Ana","'=1+2","-5"
+// "Ben","'+81 3 1234 5678","12.5"
+// "Cy","Said ""hi"", then left",""
+'''
+
+FI_UNESCAPE = r'''// Undoes escapeFormula. Use it only on files your own toCsv wrote:
+// in other files, a leading quote may be part of the data.
+function unescapeFormula(text) {
+  const rest = text.slice(1);
+  return text.startsWith("'") && (FORMULA_START.test(rest) || rest.startsWith("'")) ? rest : text;
+}
+'''
+
+FI_SHEETJS = r'''import * as XLSX from "xlsx";
+
+const wb = XLSX.read('"Note"\r\n"=1+2"\r\n"\'=1+2"\r\n', { type: "string" });
+const sheet = wb.Sheets[wb.SheetNames[0]];
+sheet.A2; // { t: "n", f: "1+2" } - a formula with no value
+sheet.A3; // { t: "s", v: "'=1+2" } - text
+XLSX.utils.sheet_to_json(sheet, { header: 1 }); // [["Note"], [], ["'=1+2"]]
+'''

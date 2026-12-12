@@ -3714,3 +3714,163 @@ ok("ld: snippets have no invisible or non-ASCII characters", () => {
   for (const s of ["const stored = [\"SKU-10\", \"AB-200\"];\nconst imported = [\"SKU-IO\", \"sku-lo\", \"AB-2OO\"]; // letters I, l and O, not digits\n\nimported.filter((code) => stored.includes(code.toUpperCase())); // [] - none match\n", "// Letters people type for a digit. Codes are compared in uppercase,\n// so a lowercase l (which looks like 1) arrives here as \"L\".\nconst LOOKALIKES = { O: \"0\", I: \"1\", L: \"1\" };\n\n// Opt-in: S, B and Z are common letters in codes, so these pairs give more\n// false alarms. Add them when you see these mixups in your own files.\nconst MORE_LOOKALIKES = { S: \"5\", B: \"8\", Z: \"2\" };\n\n// Codes that differ only by lookalike characters get the same key.\n// Use it to compare codes, never to save or show them.\nfunction lookalikeKey(code, map = LOOKALIKES) {\n  return [...code.toUpperCase()].map((char) => map[char] ?? char).join(\"\");\n}\n", "// Your code format: ASCII letters and digits in groups joined by single hyphens.\nconst CODE_PATTERN = /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/;\n\n// codes: the cells of the imported code column, in file order.\n// stored: the codes already in your database.\n// Returns one result per cell, in the same order, with a status:\n//   \"match\"     - the code is stored (ignoring case)\n//   \"lookalike\" - not stored, but looks like a stored code or another cell's code\n//   \"new\"       - not stored and looks like nothing else\n//   \"error\"     - empty, or not in your code format\nfunction checkProductCodes(codes, stored, map = LOOKALIKES) {\n  const storedCodes = new Set();\n  const storedByKey = new Map(); // key -> stored codes with that key\n  for (const value of stored) {\n    const code = String(value).trim().toUpperCase();\n    if (storedCodes.has(code)) continue;\n    storedCodes.add(code);\n    const key = lookalikeKey(code, map);\n    if (!storedByKey.has(key)) storedByKey.set(key, []);\n    storedByKey.get(key).push(code);\n  }\n\n  const cells = codes.map((value) => {\n    const typed = String(value ?? \"\").trim();\n    if (typed === \"\") return { status: \"error\", message: \"empty\" };\n    // Test the format before uppercasing: toUpperCase turns some\n    // non-ASCII letters, such as the dotless \"\\u0131\", into ASCII ones.\n    if (!CODE_PATTERN.test(typed)) return { status: \"error\", message: \"not a valid code\" };\n    return { code: typed.toUpperCase() };\n  });\n\n  // Cells whose code is not stored, grouped by key, to compare them with each other.\n  const newByKey = new Map(); // key -> indexes into codes\n  cells.forEach((cell, index) => {\n    if (cell.status || storedCodes.has(cell.code)) return;\n    const key = lookalikeKey(cell.code, map);\n    if (!newByKey.has(key)) newByKey.set(key, []);\n    newByKey.get(key).push(index);\n  });\n\n  return cells.map((cell) => {\n    if (cell.status) return cell;\n    const { code } = cell;\n    if (storedCodes.has(code)) return { code, status: \"match\" };\n    const key = lookalikeKey(code, map);\n    const similarStored = storedByKey.get(key) ?? [];\n    // Other cells spelled differently; exact repeats of this code are not listed.\n    const similarCells = newByKey.get(key).filter((other) => cells[other].code !== code);\n    if (similarStored.length === 0 && similarCells.length === 0) return { code, status: \"new\" };\n    return { code, status: \"lookalike\", similarStored, similarCells };\n  });\n}\n", "const stored = [\"SKU-10\", \"AB-200\", \"BOX-7\"];\nconst column = [\"sku-10\", \"SKU-IO\", \"B0X-7\", \"CD-11\", \"cd-1l\", \"CD-11\", \"\", \"SKU 10\"];\n\ncheckProductCodes(column, stored).forEach((result, index) => {\n  console.log(index, JSON.stringify(result));\n});\n// 0 {\"code\":\"SKU-10\",\"status\":\"match\"}\n// 1 {\"code\":\"SKU-IO\",\"status\":\"lookalike\",\"similarStored\":[\"SKU-10\"],\"similarCells\":[]}\n// 2 {\"code\":\"B0X-7\",\"status\":\"lookalike\",\"similarStored\":[\"BOX-7\"],\"similarCells\":[]}\n// 3 {\"code\":\"CD-11\",\"status\":\"lookalike\",\"similarStored\":[],\"similarCells\":[4]}\n// 4 {\"code\":\"CD-1L\",\"status\":\"lookalike\",\"similarStored\":[],\"similarCells\":[3,5]}\n// 5 {\"code\":\"CD-11\",\"status\":\"lookalike\",\"similarStored\":[],\"similarCells\":[4]}\n// 6 {\"status\":\"error\",\"message\":\"empty\"}\n// 7 {\"status\":\"error\",\"message\":\"not a valid code\"}\n", "// headerRows: rows above the data in the file, so messages use the row\n// numbers the user sees in Excel (index 0 with one header row is row 2).\n// A code repeated on many rows is named once, with at most maxRows rows.\n// results: everything checkProductCodes returned; result: one lookalike among them.\nfunction lookalikeMessage(result, results, headerRows = 1, maxRows = 3) {\n  if (result.status !== \"lookalike\") return \"\";\n  const rowsByCode = new Map(); // other code -> its row numbers\n  for (const index of result.similarCells) {\n    const code = results[index].code;\n    if (!rowsByCode.has(code)) rowsByCode.set(code, []);\n    rowsByCode.get(code).push(index + headerRows + 1);\n  }\n  const parts = result.similarStored.map((code) => `existing code ${code}`);\n  for (const [code, rows] of rowsByCode) {\n    const more = rows.length > maxRows ? ` and ${rows.length - maxRows} more` : \"\";\n    const label = rows.length > 1 ? \"rows\" : \"row\";\n    parts.push(`${code} in ${label} ${rows.slice(0, maxRows).join(\", \")}${more}`);\n  }\n  return `${result.code} looks like ${parts.join(\", \")}. Check that it is the code you mean.`;\n}\n\nconst results = checkProductCodes(column, stored);\nlookalikeMessage(results[1], results);\n// \"SKU-IO looks like existing code SKU-10. Check that it is the code you mean.\"\nlookalikeMessage(results[4], results);\n// \"CD-1L looks like CD-11 in rows 5, 7. Check that it is the code you mean.\"\n", "// Groups of stored codes that differ only by lookalike characters.\nfunction storedLookalikeGroups(stored, map = LOOKALIKES) {\n  const byKey = new Map(); // key -> Set of codes\n  for (const value of stored) {\n    const code = String(value).trim().toUpperCase();\n    const key = lookalikeKey(code, map);\n    if (!byKey.has(key)) byKey.set(key, new Set());\n    byKey.get(key).add(code);\n  }\n  return [...byKey.values()].filter((group) => group.size > 1).map((group) => [...group]);\n}\n\nstoredLookalikeGroups([\"SKU-10\", \"SKU-IO\", \"sku-10\", \"AB-200\"]);\n// [[\"SKU-10\", \"SKU-IO\"]]\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
 });
 }
+
+// --- blog/escape-csv-formula-injection-javascript ---
+{
+// First characters that make a spreadsheet read a cell as a formula,
+// from OWASP's list: = + - @, tab and carriage return.
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+// Puts a single quote in front of text that could be read as a formula.
+// Text that already starts with a quote gets one too, so that
+// unescapeFormula (step 3) can always undo this exactly.
+function escapeFormula(text) {
+  return FORMULA_START.test(text) || text.startsWith("'") ? "'" + text : text;
+}
+
+// One value to one CSV field. Strings are escaped. Finite numbers are
+// written as JavaScript prints them, so -5 stays a number. Anything else
+// throws: convert dates and booleans to text yourself, in the format
+// your users expect.
+function csvField(value) {
+  let text;
+  if (value === null || value === undefined) text = "";
+  else if (typeof value === "string") text = escapeFormula(value);
+  else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
+  else throw new TypeError("Cannot write this value to CSV: " + String(value));
+  // Quote every field and double the quotes inside it, so a separator,
+  // quote or line break in the value cannot start a new cell.
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function toCsv(rows, separator = ",") {
+  return rows.map((row) => row.map(csvField).join(separator)).join("\r\n") + "\r\n";
+}
+
+// Undoes escapeFormula. Use it only on files your own toCsv wrote:
+// in other files, a leading quote may be part of the data.
+function unescapeFormula(text) {
+  const rest = text.slice(1);
+  return text.startsWith("'") && (FORMULA_START.test(rest) || rest.startsWith("'")) ? rest : text;
+}
+
+const fiSrc = "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n" + "\n" + "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n" + "\n" + "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n";
+const fiX = require(process.env.XLSX_MODULE || "xlsx");
+const fiRead = (csv) => { const wb = fiX.read(csv, { type: "string" }); return wb.Sheets[wb.SheetNames[0]]; };
+const fiStrings = ["", "'", "''", "'hi", "''=x", "=1+2", "+1", "-", "-5", "@", "@SUM(A1)", "\t", "\t=1", "\r=1+2", "\n=1", " =1+2",
+  "O'Brien", "Ana, =1+2", 'Say "hi"', "a\nb", "＝1+2", "plain", "'=1+2", "=", "x'"];
+
+ok("fi: the problem lines give what the comments say", () => {
+  const csv = new Function("// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n" + "\nreturn csv;")();
+  const want = "// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n".split("\n").filter((l) => /^\/\/ (Name|Ana)/.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(csv, want.join("\r\n"));
+  assert.strictEqual(fiRead(csv).B2.f, "1+2");
+});
+ok("fi: SheetJS snippet gives what the comments say", () => {
+  const src = "import * as XLSX from \"xlsx\";\n\nconst wb = XLSX.read('\"Note\"\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n', { type: \"string\" });\nconst sheet = wb.Sheets[wb.SheetNames[0]];\nsheet.A2; // { t: \"n\", f: \"1+2\" } - a formula with no value\nsheet.A3; // { t: \"s\", v: \"'=1+2\" } - text\nXLSX.utils.sheet_to_json(sheet, { header: 1 }); // [[\"Note\"], [], [\"'=1+2\"]]\n".replace('import * as XLSX from "xlsx";\n', "");
+  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nXLSX\.utils\.sheet_to_json\(sheet, \{ header: 1 \}\);.*\n?$/, "\nreturn [sheet.A2, sheet.A3, XLSX.utils.sheet_to_json(sheet, { header: 1 })];");
+  assert.notStrictEqual(body, src);
+  const [a2, a3, json] = new Function("XLSX", body)(fiX);
+  assert.strictEqual(a2.t, "n"); assert.strictEqual(a2.f, "1+2"); assert.strictEqual(a2.v, undefined);
+  assert.strictEqual(a3.t, "s"); assert.strictEqual(a3.v, "'=1+2"); assert.strictEqual(a3.f, undefined);
+  assert.deepStrictEqual(json, [["Note"], [], ["'=1+2"]]);
+  console.log("  (SheetJS " + fiX.version + ")");
+});
+ok("fi: escapeFormula and unescapeFormula", () => {
+  for (const t of fiStrings) {
+    assert.strictEqual(unescapeFormula(escapeFormula(t)), t, JSON.stringify(t));
+    const e = escapeFormula(t);
+    assert(!/^[=+\-@\t\r]/.test(e), JSON.stringify(t));
+    assert.strictEqual(e === t, !/^[=+\-@\t\r']/.test(t), JSON.stringify(t));
+  }
+  // Random strings over the risky characters round-trip too.
+  const chars = ["=", "+", "-", "@", "\t", "\r", "'", "a", " ", '"', ","];
+  let seed = 7;
+  for (let i = 0; i < 5000; i++) {
+    let t = "";
+    const len = i % 6;
+    for (let j = 0; j < len; j++) { seed = (seed * 1103515245 + 12345) % 2147483648; t += chars[seed % chars.length]; }
+    assert.strictEqual(unescapeFormula(escapeFormula(t)), t, JSON.stringify(t));
+  }
+  // unescapeFormula leaves text alone that escapeFormula would not have written.
+  for (const t of ["'hi", "'", "O'Brien", "plain"]) assert.strictEqual(unescapeFormula(t), t);
+});
+ok("fi: table rows give what the post says", () => {
+  const rows = [["\"=1+2\"", "\"\\\"'=1+2\\\"\"", "\"=1+2\"", "\"'=1+2\""], ["\"@SUM(A1)\"", "\"\\\"'@SUM(A1)\\\"\"", "\"@SUM(A1)\"", "\"'@SUM(A1)\""], ["\"+81 3 1234 5678\"", "\"\\\"'+81 3 1234 5678\\\"\"", "\"+81 3 1234 5678\"", "\"'+81 3 1234 5678\""], ["\"-5\"", "\"\\\"'-5\\\"\"", "\"-5\" (string)", "\"'-5\""], ["-5", "\"\\\"-5\\\"\"", "-5 (number)", "\"-5\""], ["\"\\t=1+2\"", "\"\\\"'\\t=1+2\\\"\"", "\"\\t=1+2\"", "\"'\\t=1+2\""], ["\"\\r=1+2\"", "\"\\\"'\\r=1+2\\\"\"", "\"\\r=1+2\"", "\"'\\r=1+2\""], ["\"'hi\"", "\"\\\"''hi\\\"\"", "\"'hi\"", "\"''hi\""], ["\"O'Brien\"", "\"\\\"O'Brien\\\"\"", "\"O'Brien\"", "\"O'Brien\""], ["\"Ana, =1+2\"", "\"\\\"Ana, =1+2\\\"\"", "\"Ana, =1+2\"", "\"Ana, =1+2\""], ["\"Say \\\"hi\\\"\"", "\"\\\"Say \\\"\\\"hi\\\"\\\"\\\"\"", "'Say \"hi\"'", "\"Say \"\"hi\"\"\""], ["\" =1+2\"", "\"\\\" =1+2\\\"\"", "\" =1+2\"", "\" =1+2\""], ["null", "\"\\\"\\\"\"", "null", "\"\""], ["NaN", "\"TypeError\"", "NaN (number)", "throws TypeError"], ["true", "\"TypeError\"", "true", "throws TypeError"]];
+  for (const [rawValue, rawField, shownValue, shownField] of rows) {
+    const value = rawValue === "NaN" ? NaN : JSON.parse(rawValue);
+    const field = JSON.parse(rawField);
+    const show = (s) => s.replace(/\t/g, "\\t").replace(/\r/g, "\\r");
+    if (field === "TypeError") {
+      assert.throws(() => csvField(value), TypeError, rawValue);
+      assert.strictEqual(shownField, "throws TypeError");
+    } else {
+      assert.strictEqual(csvField(value), field, rawValue);
+      assert.strictEqual(shownField, show(field), rawValue);
+    }
+    if (typeof value === "string") assert(shownValue.startsWith(show(JSON.stringify(value))) || shownValue === "'" + value + "'", shownValue);
+    else assert(shownValue.startsWith(String(value)), shownValue);
+  }
+});
+ok("fi: example prints what the comments say", () => {
+  const src = "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n";
+  const lines = [];
+  new Function("toCsv", "console", src)(toCsv, { log: (...a) => lines.push(a.join(" ")) });
+  const want = src.split("\n").filter((l) => l.startsWith('// "')).map((l) => l.slice(3));
+  assert.strictEqual(want.length, 4);
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0], want.join("\r\n") + "\r\n");
+});
+ok("fi: csvField rejects what it cannot write", () => {
+  for (const v of [true, false, NaN, Infinity, -Infinity, {}, [], new Date(0), 1n, () => 1]) assert.throws(() => csvField(v), TypeError);
+  assert.throws(() => toCsv([["ok", true]]), TypeError);
+  assert.strictEqual(csvField(undefined), '""');
+  assert.strictEqual(csvField(-0), '"0"');
+  assert.strictEqual(csvField(1e21), '"1e+21"');
+  assert.strictEqual(csvField(-1e-7), '"-1e-7"');
+  assert.strictEqual(toCsv([]), "\r\n");
+});
+ok("fi: SheetJS reads toCsv output back as the same cells, never as formulas", () => {
+  const values = [...fiStrings, -5, 0, 12.5, -1e-7, 1e21, null];
+  const rows = [];
+  for (let i = 0; i < values.length; i += 4) rows.push(values.slice(i, i + 4));
+  for (const sep of [",", ";", "\t"]) {
+    const wb = fiX.read(toCsv(rows, sep), { type: "string", FS: sep });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    for (const [addr, cell] of Object.entries(sheet)) if (addr[0] !== "!") assert.strictEqual(cell.f, undefined, sep + " " + addr);
+    const back = fiX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true, blankrows: true });
+    rows.forEach((row, r) => row.forEach((v, c) => {
+      const got = back[r][c];
+      if (typeof v === "number") assert.strictEqual(got, v, sep + " " + v);
+      else if (v === null || v === "") assert(got === null || got === "", sep + " " + JSON.stringify(v) + " " + JSON.stringify(got));
+      else assert.strictEqual(unescapeFormula(String(got)), v, sep + " " + JSON.stringify(v) + " -> " + JSON.stringify(got));
+    }));
+  }
+});
+ok("fi: SheetJS writes strings from aoa_to_sheet as text in .xlsx", () => {
+  const ws = fiX.utils.aoa_to_sheet([["=1+2", "@SUM(A1)", "-5"]]);
+  const wb = fiX.utils.book_new();
+  fiX.utils.book_append_sheet(wb, ws, "S");
+  const back = fiX.read(fiX.write(wb, { type: "buffer", bookType: "xlsx" })).Sheets.S;
+  for (const [a, v] of [["A1", "=1+2"], ["B1", "@SUM(A1)"], ["C1", "-5"]]) {
+    assert.strictEqual(back[a].t, "s"); assert.strictEqual(back[a].v, v); assert.strictEqual(back[a].f, undefined);
+  }
+});
+ok("fi: same results in Chromium", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { if (process.env.CI) throw e; console.log("SKIP fi chromium (no playwright)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const rows = [fiStrings, [-5, 12.5, null, 1e21]];
+    const got = await page.evaluate(([src, rows]) => {
+      const f = new Function(src + "\nreturn [toCsv, escapeFormula, unescapeFormula];")();
+      return [f[0](rows), f[0](rows, ";"), rows[0].map((t) => f[2](f[1](t)))];
+    }, [fiSrc, rows]);
+    assert.deepStrictEqual(got, [toCsv(rows), toCsv(rows, ";"), fiStrings]);
+  } finally { await browser.close(); }
+});
+ok("fi: snippets have no invisible or non-ASCII characters", () => {
+  for (const s of ["// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n", "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n", "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n", "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n", "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n", "import * as XLSX from \"xlsx\";\n\nconst wb = XLSX.read('\"Note\"\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n', { type: \"string\" });\nconst sheet = wb.Sheets[wb.SheetNames[0]];\nsheet.A2; // { t: \"n\", f: \"1+2\" } - a formula with no value\nsheet.A3; // { t: \"s\", v: \"'=1+2\" } - text\nXLSX.utils.sheet_to_json(sheet, { header: 1 }); // [[\"Note\"], [], [\"'=1+2\"]]\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+});
+}

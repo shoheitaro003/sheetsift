@@ -2389,4 +2389,148 @@ LD_TESTS = LD_TESTS.replace("%%LD_TABLE_JSON%%", _json.dumps(_ld_table))
 LD_TESTS = LD_TESTS.replace("%%LD_ALL_JSON%%", _json.dumps([globals()[k] for k in _ld_names]))
 assert "%%" not in LD_TESTS
 out += LD_TESTS
+
+# --- blog/escape-csv-formula-injection-javascript ---
+import html as _html
+_fi_names = ["FI_PROBLEM", "FI_ESCAPE", "FI_CSV", "FI_EXAMPLE", "FI_UNESCAPE", "FI_SHEETJS"]
+_fi_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/escape-csv-formula-injection-javascript.html")).read()
+_fi_table = []
+for _v, _f, _row in _re.findall(r"<tr class=\"fi\" data-value='([^']*)' data-field='([^']*)'>(.*?)</tr>", _fi_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    _fi_table.append([_html.unescape(_v), _html.unescape(_f), _cells[0], _cells[1]])
+assert len(_fi_table) == 15, len(_fi_table)
+FI_TESTS = r"""
+// --- blog/escape-csv-formula-injection-javascript ---
+{
+%%FI_ESCAPE%%
+%%FI_CSV%%
+%%FI_UNESCAPE%%
+const fiSrc = %%FI_ESCAPE_JSON%% + "\n" + %%FI_CSV_JSON%% + "\n" + %%FI_UNESCAPE_JSON%%;
+const fiX = require(process.env.XLSX_MODULE || "xlsx");
+const fiRead = (csv) => { const wb = fiX.read(csv, { type: "string" }); return wb.Sheets[wb.SheetNames[0]]; };
+const fiStrings = ["", "'", "''", "'hi", "''=x", "=1+2", "+1", "-", "-5", "@", "@SUM(A1)", "\t", "\t=1", "\r=1+2", "\n=1", " =1+2",
+  "O'Brien", "Ana, =1+2", 'Say "hi"', "a\nb", "＝1+2", "plain", "'=1+2", "=", "x'"];
+
+ok("fi: the problem lines give what the comments say", () => {
+  const csv = new Function(%%FI_PROBLEM_JSON%% + "\nreturn csv;")();
+  const want = %%FI_PROBLEM_JSON%%.split("\n").filter((l) => /^\/\/ (Name|Ana)/.test(l)).map((l) => l.slice(3));
+  assert.strictEqual(csv, want.join("\r\n"));
+  assert.strictEqual(fiRead(csv).B2.f, "1+2");
+});
+ok("fi: SheetJS snippet gives what the comments say", () => {
+  const src = %%FI_SHEETJS_JSON%%.replace('import * as XLSX from "xlsx";\n', "");
+  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nXLSX\.utils\.sheet_to_json\(sheet, \{ header: 1 \}\);.*\n?$/, "\nreturn [sheet.A2, sheet.A3, XLSX.utils.sheet_to_json(sheet, { header: 1 })];");
+  assert.notStrictEqual(body, src);
+  const [a2, a3, json] = new Function("XLSX", body)(fiX);
+  assert.strictEqual(a2.t, "n"); assert.strictEqual(a2.f, "1+2"); assert.strictEqual(a2.v, undefined);
+  assert.strictEqual(a3.t, "s"); assert.strictEqual(a3.v, "'=1+2"); assert.strictEqual(a3.f, undefined);
+  assert.deepStrictEqual(json, [["Note"], [], ["'=1+2"]]);
+  console.log("  (SheetJS " + fiX.version + ")");
+});
+ok("fi: escapeFormula and unescapeFormula", () => {
+  for (const t of fiStrings) {
+    assert.strictEqual(unescapeFormula(escapeFormula(t)), t, JSON.stringify(t));
+    const e = escapeFormula(t);
+    assert(!/^[=+\-@\t\r]/.test(e), JSON.stringify(t));
+    assert.strictEqual(e === t, !/^[=+\-@\t\r']/.test(t), JSON.stringify(t));
+  }
+  // Random strings over the risky characters round-trip too.
+  const chars = ["=", "+", "-", "@", "\t", "\r", "'", "a", " ", '"', ","];
+  let seed = 7;
+  for (let i = 0; i < 5000; i++) {
+    let t = "";
+    const len = i % 6;
+    for (let j = 0; j < len; j++) { seed = (seed * 1103515245 + 12345) % 2147483648; t += chars[seed % chars.length]; }
+    assert.strictEqual(unescapeFormula(escapeFormula(t)), t, JSON.stringify(t));
+  }
+  // unescapeFormula leaves text alone that escapeFormula would not have written.
+  for (const t of ["'hi", "'", "O'Brien", "plain"]) assert.strictEqual(unescapeFormula(t), t);
+});
+ok("fi: table rows give what the post says", () => {
+  const rows = %%FI_TABLE_JSON%%;
+  for (const [rawValue, rawField, shownValue, shownField] of rows) {
+    const value = rawValue === "NaN" ? NaN : JSON.parse(rawValue);
+    const field = JSON.parse(rawField);
+    const show = (s) => s.replace(/\t/g, "\\t").replace(/\r/g, "\\r");
+    if (field === "TypeError") {
+      assert.throws(() => csvField(value), TypeError, rawValue);
+      assert.strictEqual(shownField, "throws TypeError");
+    } else {
+      assert.strictEqual(csvField(value), field, rawValue);
+      assert.strictEqual(shownField, show(field), rawValue);
+    }
+    if (typeof value === "string") assert(shownValue.startsWith(show(JSON.stringify(value))) || shownValue === "'" + value + "'", shownValue);
+    else assert(shownValue.startsWith(String(value)), shownValue);
+  }
+});
+ok("fi: example prints what the comments say", () => {
+  const src = %%FI_EXAMPLE_JSON%%;
+  const lines = [];
+  new Function("toCsv", "console", src)(toCsv, { log: (...a) => lines.push(a.join(" ")) });
+  const want = src.split("\n").filter((l) => l.startsWith('// "')).map((l) => l.slice(3));
+  assert.strictEqual(want.length, 4);
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0], want.join("\r\n") + "\r\n");
+});
+ok("fi: csvField rejects what it cannot write", () => {
+  for (const v of [true, false, NaN, Infinity, -Infinity, {}, [], new Date(0), 1n, () => 1]) assert.throws(() => csvField(v), TypeError);
+  assert.throws(() => toCsv([["ok", true]]), TypeError);
+  assert.strictEqual(csvField(undefined), '""');
+  assert.strictEqual(csvField(-0), '"0"');
+  assert.strictEqual(csvField(1e21), '"1e+21"');
+  assert.strictEqual(csvField(-1e-7), '"-1e-7"');
+  assert.strictEqual(toCsv([]), "\r\n");
+});
+ok("fi: SheetJS reads toCsv output back as the same cells, never as formulas", () => {
+  const values = [...fiStrings, -5, 0, 12.5, -1e-7, 1e21, null];
+  const rows = [];
+  for (let i = 0; i < values.length; i += 4) rows.push(values.slice(i, i + 4));
+  for (const sep of [",", ";", "\t"]) {
+    const wb = fiX.read(toCsv(rows, sep), { type: "string", FS: sep });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    for (const [addr, cell] of Object.entries(sheet)) if (addr[0] !== "!") assert.strictEqual(cell.f, undefined, sep + " " + addr);
+    const back = fiX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true, blankrows: true });
+    rows.forEach((row, r) => row.forEach((v, c) => {
+      const got = back[r][c];
+      if (typeof v === "number") assert.strictEqual(got, v, sep + " " + v);
+      else if (v === null || v === "") assert(got === null || got === "", sep + " " + JSON.stringify(v) + " " + JSON.stringify(got));
+      else assert.strictEqual(unescapeFormula(String(got)), v, sep + " " + JSON.stringify(v) + " -> " + JSON.stringify(got));
+    }));
+  }
+});
+ok("fi: SheetJS writes strings from aoa_to_sheet as text in .xlsx", () => {
+  const ws = fiX.utils.aoa_to_sheet([["=1+2", "@SUM(A1)", "-5"]]);
+  const wb = fiX.utils.book_new();
+  fiX.utils.book_append_sheet(wb, ws, "S");
+  const back = fiX.read(fiX.write(wb, { type: "buffer", bookType: "xlsx" })).Sheets.S;
+  for (const [a, v] of [["A1", "=1+2"], ["B1", "@SUM(A1)"], ["C1", "-5"]]) {
+    assert.strictEqual(back[a].t, "s"); assert.strictEqual(back[a].v, v); assert.strictEqual(back[a].f, undefined);
+  }
+});
+ok("fi: same results in Chromium", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { if (process.env.CI) throw e; console.log("SKIP fi chromium (no playwright)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const rows = [fiStrings, [-5, 12.5, null, 1e21]];
+    const got = await page.evaluate(([src, rows]) => {
+      const f = new Function(src + "\nreturn [toCsv, escapeFormula, unescapeFormula];")();
+      return [f[0](rows), f[0](rows, ";"), rows[0].map((t) => f[2](f[1](t)))];
+    }, [fiSrc, rows]);
+    assert.deepStrictEqual(got, [toCsv(rows), toCsv(rows, ";"), fiStrings]);
+  } finally { await browser.close(); }
+});
+ok("fi: snippets have no invisible or non-ASCII characters", () => {
+  for (const s of %%FI_ALL_JSON%%) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+});
+}
+"""
+for _k in _fi_names:
+    FI_TESTS = FI_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    FI_TESTS = FI_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+FI_TESTS = FI_TESTS.replace("%%FI_TABLE_JSON%%", _json.dumps(_fi_table))
+FI_TESTS = FI_TESTS.replace("%%FI_ALL_JSON%%", _json.dumps([globals()[k] for k in _fi_names]))
+assert "%%" not in FI_TESTS
+out += FI_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)
