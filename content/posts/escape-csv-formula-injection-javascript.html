@@ -15,17 +15,29 @@ date: 2026-12-12
 <p>The fix most sources agree on is to put a single quote (<code>'</code>) in front of such text. MITRE lists this mitigation, with <code>=</code>, <code>+</code>, <code>-</code> and <code>@</code> as the risky first characters. OWASP's page adds tab (0x09) and carriage return (0x0D) to that list and also recommends quoting every field and doubling the quotes inside it (<a href="https://owasp.org/index.php/CSV_Injection">OWASP: CSV Injection</a>, no date on the page, read 2026-12-12).</p>
 {{code:FI_ESCAPE}}
 <p>What this post does not show: how Excel, Google Sheets or LibreOffice display the escaped cell, for example whether the quote is visible. We have not tested those apps; the escape follows the two sources above, and the SheetJS results are the only reader behaviour checked by our tests.</p>
+<h3>If you already use a CSV library</h3>
+<p>Check for a built-in option before writing your own. These three use the same list and the same single quote; none of them offers the matching unescape from step 3.</p>
+<div class="table">
+<table>
+<thead><tr><th>Library</th><th>Option</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Papa Parse, <code>Papa.unparse</code></td><td><code>escapeFormulae: true</code>; a RegExp replaces the character list</td><td><a href="https://www.papaparse.com/docs">Papa Parse 5 docs</a>, no date, read 2026-12-12</td></tr>
+<tr><td>csv-stringify</td><td><code>escape_formulas: true</code> (default <code>false</code>, since 6.3.0)</td><td><a href="https://csv.js.org/stringify/options/escape_formulas">csv.js.org</a>, no date, read 2026-12-12</td></tr>
+<tr><td>json-2-csv</td><td><code>preventCsvInjection</code>; it could be bypassed in versions 3.15.0 to 5.5.10, so use 5.5.11 or later</td><td><a href="https://advisories.gitlab.com/npm/json-2-csv/CVE-2026-9673/">GitLab advisory, CVE-2026-9673</a>, 2026-05-28</td></tr>
+</tbody>
+</table>
+</div>
 <p>Why a single quote and not a tab or a space? Symfony's CSV encoder used to put a tab in front of formulas. After OWASP added tab to the list of risky first characters, Symfony switched to the single quote and now also escapes cells that start with a tab or carriage return (<a href="https://symfony.com/cve-2021-41270">Symfony, CVE-2021-41270</a>, 2021-11-24).</p>
 
 <h2>Step 2: write the CSV</h2>
-<p><code>csvField</code> turns one value into one field. Only strings are escaped. A JavaScript number is written as digits, so a balance of <code>-5</code> stays a number in the spreadsheet: the text JavaScript prints for a finite number has no letters other than <code>e</code>, no parentheses and no cell references, so it cannot be a formula. Anything that is not a string, a finite number, <code>null</code> or <code>undefined</code> throws, including dates, booleans, objects and <code>NaN</code>: there is no single right way to write a date or a boolean, and a silent guess would be worse than an error.</p>
+<p><code>csvField</code> turns one value into one field. Only strings are escaped. A JavaScript number is written as digits, so a balance of <code>-5</code> is written as <code>-5</code>, not <code>'-5</code>. This is a deliberate exception to OWASP's rule that no cell may begin with <code>-</code> or <code>+</code>: the text JavaScript prints for a finite number contains only digits, <code>-</code>, <code>+</code>, <code>.</code> and <code>e</code>, with no function name, parentheses or cell reference. We have not tested this in a spreadsheet app; if a security review checks strictly against OWASP's list, pass numbers as strings and they are escaped like any other text. Anything that is not a string, a finite number, <code>null</code> or <code>undefined</code> throws, including dates, booleans, objects and <code>NaN</code>: there is no single right way to write a date or a boolean, and a silent guess would be worse than an error.</p>
 {{code:FI_CSV}}
 {{code:FI_EXAMPLE}}
-<p>Rows end with <code>\r\n</code>; our tests read the output back with SheetJS and get the same cells, including values with commas, quotes and line breaks. Pass <code>";"</code> or <code>"\t"</code> as the separator if your users' spreadsheets expect it; quoting works the same way.</p>
+<p>Rows end with <code>\r\n</code>. Our tests read the output back with SheetJS (with <code>raw: true</code>) and get the same cells, including values with commas and quotes; a <code>\r\n</code> inside a value comes back as <code>\n</code>. Escaping only stops formulas: readers still convert text that looks like a number, date or boolean. Without <code>raw: true</code>, SheetJS reads <code>"0012"</code> as the number 12 and <code>"TRUE"</code> as <code>true</code>. Pass <code>";"</code> or <code>"\t"</code> as the separator if your users' spreadsheets expect it; quoting works the same way. A quote, a line break or more than one character throws a <code>RangeError</code>.</p>
 <p>The table shows what <code>csvField</code> writes for some values. Read the field without its outer quotes to see the text a spreadsheet gets.</p>
 <div class="table">
 <table>
-<thead><tr><th>Value</th><th>Field written</th><th>Why</th></tr></thead>
+<thead><tr><th>JavaScript value</th><th>CSV field (JS escapes for tab and CR)</th><th>Why</th></tr></thead>
 <tbody>
 <tr class="fi" data-value='"=1+2"' data-field='"\"&#39;=1+2\""'><td><code>"=1+2"</code></td><td><code>"'=1+2"</code></td><td>Starts with <code>=</code></td></tr>
 <tr class="fi" data-value='"@SUM(A1)"' data-field='"\"&#39;@SUM(A1)\""'><td><code>"@SUM(A1)"</code></td><td><code>"'@SUM(A1)"</code></td><td>Starts with <code>@</code></td></tr>
@@ -45,7 +57,8 @@ date: 2026-12-12
 </tbody>
 </table>
 </div>
-<p>The cost is visible in the phone number and the string <code>"-5"</code>: they get a quote too, and how the quote is shown depends on the app. MITRE notes there is "no perfect solution, since different spreadsheet products act differently". To keep amounts clean, export them as JavaScript numbers, not as strings.</p>
+<p>The cost is visible in the phone number and the string <code>"-5"</code>: they get a quote too, and how the quote is shown depends on the app. MITRE notes there is "no perfect solution, since different spreadsheet products act differently". To keep amounts clean, export them as JavaScript numbers. If your database returns them as strings, convert only when no digits are lost:</p>
+{{code:FI_AMOUNT}}
 
 <h2>Step 3: read your own export back</h2>
 <p>If your app imports its own CSV export again, for example to restore a backup, remove the quotes you added. Because <code>escapeFormula</code> also escapes text that already started with a quote, <code>unescapeFormula(escapeFormula(text))</code> gives back the original text for every string, including <code>'hi</code> and a lone <code>'</code>.</p>

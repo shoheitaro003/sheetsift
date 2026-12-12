@@ -3737,13 +3737,14 @@ function csvField(value) {
   if (value === null || value === undefined) text = "";
   else if (typeof value === "string") text = escapeFormula(value);
   else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
-  else throw new TypeError("Cannot write this value to CSV: " + String(value));
+  else throw new TypeError("Cannot write a value of type " + typeof value + " to CSV");
   // Quote every field and double the quotes inside it, so a separator,
   // quote or line break in the value cannot start a new cell.
   return '"' + text.replaceAll('"', '""') + '"';
 }
 
 function toCsv(rows, separator = ",") {
+  if (separator.length !== 1 || /["'\r\n]/.test(separator)) throw new RangeError("Bad separator");
   return rows.map((row) => row.map(csvField).join(separator)).join("\r\n") + "\r\n";
 }
 
@@ -3754,7 +3755,7 @@ function unescapeFormula(text) {
   return text.startsWith("'") && (FORMULA_START.test(rest) || rest.startsWith("'")) ? rest : text;
 }
 
-const fiSrc = "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n" + "\n" + "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n" + "\n" + "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n";
+const fiSrc = "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n" + "\n" + "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write a value of type \" + typeof value + \" to CSV\");\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  if (separator.length !== 1 || /[\"'\\r\\n]/.test(separator)) throw new RangeError(\"Bad separator\");\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n" + "\n" + "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n";
 const fiX = require(process.env.XLSX_MODULE || "xlsx");
 const fiRead = (csv) => { const wb = fiX.read(csv, { type: "string" }); return wb.Sheets[wb.SheetNames[0]]; };
 const fiStrings = ["", "'", "''", "'hi", "''=x", "=1+2", "+1", "-", "-5", "@", "@SUM(A1)", "\t", "\t=1", "\r=1+2", "\n=1", " =1+2",
@@ -3838,11 +3839,45 @@ ok("fi: example prints what the comments say", () => {
   assert.strictEqual(lines.length, 1);
   assert.strictEqual(lines[0], want.join("\r\n") + "\r\n");
 });
+ok("fi: asNumber gives what the comments say", () => {
+  const src = "// Amounts often arrive as strings, for example from a DECIMAL column.\n// Convert one only when the number prints back as the same text,\n// so no digits are lost; otherwise keep the string.\nconst asNumber = (text) => (String(Number(text)) === text ? Number(text) : text);\n\nasNumber(\"-12.5\");                // -12.5\nasNumber(\"-12.50\");               // \"-12.50\" (would print as -12.5)\nasNumber(\"12345678901234567890\"); // \"12345678901234567890\" (too many digits)\n";
+  const asNumber = new Function(src.split("\n\n")[0] + "\nreturn asNumber;")();
+  const lines = src.split("\n").filter((l) => l.startsWith("asNumber("));
+  assert.strictEqual(lines.length, 3);
+  for (const l of lines) {
+    const [, arg, want] = l.match(/^asNumber\(("[^"]*")\);\s+\/\/ (\S+)/);
+    assert.deepStrictEqual(asNumber(JSON.parse(arg)), JSON.parse(want), l);
+  }
+  for (const t of ["0", "-0", "1e21", "007", " 5", "5 ", "", "0x10", "Infinity", "NaN", "-5"]) {
+    const v = asNumber(t);
+    if (typeof v === "number") assert.strictEqual(String(v), t);
+    else assert.strictEqual(v, t);
+  }
+  assert.strictEqual(asNumber("-5"), -5);
+  assert.strictEqual(asNumber("007"), "007");
+  assert.strictEqual(asNumber(""), "");
+});
+ok("fi: SheetJS converts strings that look like numbers unless raw: true", () => {
+  const sheet = fiRead(toCsv([["0012", "TRUE"]]));
+  const def = fiX.utils.sheet_to_json(sheet, { header: 1 })[0];
+  assert.strictEqual(def[0], 12);
+  assert.strictEqual(def[1], true);
+  const wb = fiX.read(toCsv([["0012", "TRUE"]]), { type: "string", raw: true });
+  assert.deepStrictEqual(fiX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 })[0], ["0012", "TRUE"]);
+  // A CRLF inside a field comes back as LF.
+  assert.strictEqual(fiRead(toCsv([["a\r\nb"]])).A1.v, "a\nb");
+});
 ok("fi: csvField rejects what it cannot write", () => {
+  assert.throws(() => csvField(Object.create(null)), /type object/);
+  for (const sep of ['"', "'", "\r", "\n", ",,", ""]) assert.throws(() => toCsv([["a"]], sep), RangeError);
   for (const v of [true, false, NaN, Infinity, -Infinity, {}, [], new Date(0), 1n, () => 1]) assert.throws(() => csvField(v), TypeError);
   assert.throws(() => toCsv([["ok", true]]), TypeError);
   assert.strictEqual(csvField(undefined), '""');
   assert.strictEqual(csvField(-0), '"0"');
+  // The text of a finite number has only digits, "-", "+", "." and "e".
+  for (const n of [0, -5, 12.5, 1e21, -1e-7, 5e-324, Number.MAX_VALUE, -Number.MAX_VALUE, 0.1 + 0.2, -123456789.123]) assert.match(String(n), /^[0-9.e+-]+$/);
+  let seed = 3;
+  for (let i = 0; i < 2000; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; const n = (seed / 2147483648 - 0.5) * 10 ** ((seed % 600) - 300); assert.match(String(n), /^[0-9.e+-]+$/); }
   assert.strictEqual(csvField(1e21), '"1e+21"');
   assert.strictEqual(csvField(-1e-7), '"-1e-7"');
   assert.strictEqual(toCsv([]), "\r\n");
@@ -3888,6 +3923,6 @@ ok("fi: same results in Chromium", async () => {
   } finally { await browser.close(); }
 });
 ok("fi: snippets have no invisible or non-ASCII characters", () => {
-  for (const s of ["// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n", "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n", "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write this value to CSV: \" + String(value));\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n", "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n", "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n", "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2.f; // \"1+2\": read as a formula\nsheet.A3.f; // \"1+2\": the quotes did not change that\nsheet.A4;   // { t: \"s\", v: \"'=1+2\" }: text, no formula\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
+  for (const s of ["// A naive export: each value goes into the file as the user typed it.\nconst rows = [[\"Name\", \"Note\"], [\"Ana\", \"=1+2\"]];\nconst csv = rows.map((row) => row.join(\",\")).join(\"\\r\\n\");\n// Name,Note\n// Ana,=1+2\n", "// First characters that make a spreadsheet read a cell as a formula,\n// from OWASP's list: = + - @, tab and carriage return.\nconst FORMULA_START = /^[=+\\-@\\t\\r]/;\n\n// Puts a single quote in front of text that could be read as a formula.\n// Text that already starts with a quote gets one too, so that\n// unescapeFormula (step 3) can always undo this exactly.\nfunction escapeFormula(text) {\n  return FORMULA_START.test(text) || text.startsWith(\"'\") ? \"'\" + text : text;\n}\n", "// One value to one CSV field. Strings are escaped. Finite numbers are\n// written as JavaScript prints them, so -5 stays a number. Anything else\n// throws: convert dates and booleans to text yourself, in the format\n// your users expect.\nfunction csvField(value) {\n  let text;\n  if (value === null || value === undefined) text = \"\";\n  else if (typeof value === \"string\") text = escapeFormula(value);\n  else if (typeof value === \"number\" && Number.isFinite(value)) text = String(value);\n  else throw new TypeError(\"Cannot write a value of type \" + typeof value + \" to CSV\");\n  // Quote every field and double the quotes inside it, so a separator,\n  // quote or line break in the value cannot start a new cell.\n  return '\"' + text.replaceAll('\"', '\"\"') + '\"';\n}\n\nfunction toCsv(rows, separator = \",\") {\n  if (separator.length !== 1 || /[\"'\\r\\n]/.test(separator)) throw new RangeError(\"Bad separator\");\n  return rows.map((row) => row.map(csvField).join(separator)).join(\"\\r\\n\") + \"\\r\\n\";\n}\n", "const rows = [\n  [\"Name\", \"Note\", \"Balance\"],\n  [\"Ana\", \"=1+2\", -5],\n  [\"Ben\", \"+81 3 1234 5678\", 12.5],\n  [\"Cy\", 'Said \"hi\", then left', null],\n];\nconsole.log(toCsv(rows));\n// \"Name\",\"Note\",\"Balance\"\n// \"Ana\",\"'=1+2\",\"-5\"\n// \"Ben\",\"'+81 3 1234 5678\",\"12.5\"\n// \"Cy\",\"Said \"\"hi\"\", then left\",\"\"\n", "// Undoes escapeFormula. Use it only on files your own toCsv wrote:\n// in other files, a leading quote may be part of the data.\nfunction unescapeFormula(text) {\n  const rest = text.slice(1);\n  return text.startsWith(\"'\") && (FORMULA_START.test(rest) || rest.startsWith(\"'\")) ? rest : text;\n}\n", "import * as XLSX from \"xlsx\";\n\nconst csv = 'Note\\r\\n=1+2\\r\\n\"=1+2\"\\r\\n\"\\'=1+2\"\\r\\n';\nconst sheet = XLSX.read(csv, { type: \"string\" }).Sheets.Sheet1;\nsheet.A2.f; // \"1+2\": read as a formula\nsheet.A3.f; // \"1+2\": the quotes did not change that\nsheet.A4;   // { t: \"s\", v: \"'=1+2\" }: text, no formula\n", "// Amounts often arrive as strings, for example from a DECIMAL column.\n// Convert one only when the number prints back as the same text,\n// so no digits are lost; otherwise keep the string.\nconst asNumber = (text) => (String(Number(text)) === text ? Number(text) : text);\n\nasNumber(\"-12.5\");                // -12.5\nasNumber(\"-12.50\");               // \"-12.50\" (would print as -12.5)\nasNumber(\"12345678901234567890\"); // \"12345678901234567890\" (too many digits)\n"]) assert(/^[\x0a\x20-\x7e]*$/.test(s));
 });
 }

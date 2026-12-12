@@ -2066,13 +2066,14 @@ function csvField(value) {
   if (value === null || value === undefined) text = "";
   else if (typeof value === "string") text = escapeFormula(value);
   else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
-  else throw new TypeError("Cannot write this value to CSV: " + String(value));
+  else throw new TypeError("Cannot write a value of type " + typeof value + " to CSV");
   // Quote every field and double the quotes inside it, so a separator,
   // quote or line break in the value cannot start a new cell.
   return '"' + text.replaceAll('"', '""') + '"';
 }
 
 function toCsv(rows, separator = ",") {
+  if (separator.length !== 1 || /["'\r\n]/.test(separator)) throw new RangeError("Bad separator");
   return rows.map((row) => row.map(csvField).join(separator)).join("\r\n") + "\r\n";
 }
 '''
@@ -2088,6 +2089,16 @@ console.log(toCsv(rows));
 // "Ana","'=1+2","-5"
 // "Ben","'+81 3 1234 5678","12.5"
 // "Cy","Said ""hi"", then left",""
+'''
+
+FI_AMOUNT = r'''// Amounts often arrive as strings, for example from a DECIMAL column.
+// Convert one only when the number prints back as the same text,
+// so no digits are lost; otherwise keep the string.
+const asNumber = (text) => (String(Number(text)) === text ? Number(text) : text);
+
+asNumber("-12.5");                // -12.5
+asNumber("-12.50");               // "-12.50" (would print as -12.5)
+asNumber("12345678901234567890"); // "12345678901234567890" (too many digits)
 '''
 
 FI_UNESCAPE = r'''// Undoes escapeFormula. Use it only on files your own toCsv wrote:

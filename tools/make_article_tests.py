@@ -2392,7 +2392,7 @@ out += LD_TESTS
 
 # --- blog/escape-csv-formula-injection-javascript ---
 import html as _html
-_fi_names = ["FI_PROBLEM", "FI_ESCAPE", "FI_CSV", "FI_EXAMPLE", "FI_UNESCAPE", "FI_SHEETJS"]
+_fi_names = ["FI_PROBLEM", "FI_ESCAPE", "FI_CSV", "FI_EXAMPLE", "FI_UNESCAPE", "FI_SHEETJS", "FI_AMOUNT"]
 _fi_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/escape-csv-formula-injection-javascript.html")).read()
 _fi_table = []
 for _v, _f, _row in _re.findall(r"<tr class=\"fi\" data-value='([^']*)' data-field='([^']*)'>(.*?)</tr>", _fi_post, _re.S):
@@ -2489,11 +2489,45 @@ ok("fi: example prints what the comments say", () => {
   assert.strictEqual(lines.length, 1);
   assert.strictEqual(lines[0], want.join("\r\n") + "\r\n");
 });
+ok("fi: asNumber gives what the comments say", () => {
+  const src = %%FI_AMOUNT_JSON%%;
+  const asNumber = new Function(src.split("\n\n")[0] + "\nreturn asNumber;")();
+  const lines = src.split("\n").filter((l) => l.startsWith("asNumber("));
+  assert.strictEqual(lines.length, 3);
+  for (const l of lines) {
+    const [, arg, want] = l.match(/^asNumber\(("[^"]*")\);\s+\/\/ (\S+)/);
+    assert.deepStrictEqual(asNumber(JSON.parse(arg)), JSON.parse(want), l);
+  }
+  for (const t of ["0", "-0", "1e21", "007", " 5", "5 ", "", "0x10", "Infinity", "NaN", "-5"]) {
+    const v = asNumber(t);
+    if (typeof v === "number") assert.strictEqual(String(v), t);
+    else assert.strictEqual(v, t);
+  }
+  assert.strictEqual(asNumber("-5"), -5);
+  assert.strictEqual(asNumber("007"), "007");
+  assert.strictEqual(asNumber(""), "");
+});
+ok("fi: SheetJS converts strings that look like numbers unless raw: true", () => {
+  const sheet = fiRead(toCsv([["0012", "TRUE"]]));
+  const def = fiX.utils.sheet_to_json(sheet, { header: 1 })[0];
+  assert.strictEqual(def[0], 12);
+  assert.strictEqual(def[1], true);
+  const wb = fiX.read(toCsv([["0012", "TRUE"]]), { type: "string", raw: true });
+  assert.deepStrictEqual(fiX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 })[0], ["0012", "TRUE"]);
+  // A CRLF inside a field comes back as LF.
+  assert.strictEqual(fiRead(toCsv([["a\r\nb"]])).A1.v, "a\nb");
+});
 ok("fi: csvField rejects what it cannot write", () => {
+  assert.throws(() => csvField(Object.create(null)), /type object/);
+  for (const sep of ['"', "'", "\r", "\n", ",,", ""]) assert.throws(() => toCsv([["a"]], sep), RangeError);
   for (const v of [true, false, NaN, Infinity, -Infinity, {}, [], new Date(0), 1n, () => 1]) assert.throws(() => csvField(v), TypeError);
   assert.throws(() => toCsv([["ok", true]]), TypeError);
   assert.strictEqual(csvField(undefined), '""');
   assert.strictEqual(csvField(-0), '"0"');
+  // The text of a finite number has only digits, "-", "+", "." and "e".
+  for (const n of [0, -5, 12.5, 1e21, -1e-7, 5e-324, Number.MAX_VALUE, -Number.MAX_VALUE, 0.1 + 0.2, -123456789.123]) assert.match(String(n), /^[0-9.e+-]+$/);
+  let seed = 3;
+  for (let i = 0; i < 2000; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; const n = (seed / 2147483648 - 0.5) * 10 ** ((seed % 600) - 300); assert.match(String(n), /^[0-9.e+-]+$/); }
   assert.strictEqual(csvField(1e21), '"1e+21"');
   assert.strictEqual(csvField(-1e-7), '"-1e-7"');
   assert.strictEqual(toCsv([]), "\r\n");
