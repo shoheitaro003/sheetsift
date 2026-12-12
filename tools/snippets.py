@@ -2100,9 +2100,9 @@ function unescapeFormula(text) {
 
 FI_SHEETJS = r'''import * as XLSX from "xlsx";
 
-const wb = XLSX.read('"Note"\r\n"=1+2"\r\n"\'=1+2"\r\n', { type: "string" });
-const sheet = wb.Sheets[wb.SheetNames[0]];
-sheet.A2; // { t: "n", f: "1+2" } - a formula with no value
-sheet.A3; // { t: "s", v: "'=1+2" } - text
-XLSX.utils.sheet_to_json(sheet, { header: 1 }); // [["Note"], [], ["'=1+2"]]
+const csv = 'Note\r\n=1+2\r\n"=1+2"\r\n"\'=1+2"\r\n';
+const sheet = XLSX.read(csv, { type: "string" }).Sheets.Sheet1;
+sheet.A2; // { t: "n", f: "1+2" }: a formula, with no value
+sheet.A3; // 0.18.5: a formula, like A2. 0.20.3: { t: "s", v: "=1+2" }
+sheet.A4; // { t: "s", v: "'=1+2" }: text in both versions
 '''

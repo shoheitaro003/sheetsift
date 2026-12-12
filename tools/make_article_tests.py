@@ -2419,13 +2419,19 @@ ok("fi: the problem lines give what the comments say", () => {
 });
 ok("fi: SheetJS snippet gives what the comments say", () => {
   const src = %%FI_SHEETJS_JSON%%.replace('import * as XLSX from "xlsx";\n', "");
-  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nXLSX\.utils\.sheet_to_json\(sheet, \{ header: 1 \}\);.*\n?$/, "\nreturn [sheet.A2, sheet.A3, XLSX.utils.sheet_to_json(sheet, { header: 1 })];");
+  const body = src.replace(/\nsheet\.A2;.*\nsheet\.A3;.*\nsheet\.A4;.*\n?$/, "\nreturn sheet;");
   assert.notStrictEqual(body, src);
-  const [a2, a3, json] = new Function("XLSX", body)(fiX);
-  assert.strictEqual(a2.t, "n"); assert.strictEqual(a2.f, "1+2"); assert.strictEqual(a2.v, undefined);
-  assert.strictEqual(a3.t, "s"); assert.strictEqual(a3.v, "'=1+2"); assert.strictEqual(a3.f, undefined);
-  assert.deepStrictEqual(json, [["Note"], [], ["'=1+2"]]);
-  console.log("  (SheetJS " + fiX.version + ")");
+  const sheet = new Function("XLSX", body)(fiX);
+  console.log("  (SheetJS " + fiX.version + ") " + JSON.stringify([sheet.A2, sheet.A3, sheet.A4]));
+  const formula = (c) => { assert.strictEqual(c.t, "n"); assert.strictEqual(c.f, "1+2"); assert.strictEqual(c.v, undefined); };
+  const text = (c, v) => { assert.strictEqual(c.t, "s"); assert.strictEqual(c.v, v); assert.strictEqual(c.f, undefined); };
+  formula(sheet.A2);
+  if (fiX.version === "0.18.5") formula(sheet.A3);
+  else { assert.strictEqual(fiX.version, "0.20.3"); text(sheet.A3, "=1+2"); }
+  text(sheet.A4, "'=1+2");
+  // The Limits section: sheet_to_json gives an empty cell for the formula, with no error.
+  const rows = fiX.utils.sheet_to_json(sheet, { header: 1, defval: null });
+  assert.deepStrictEqual(rows[1], [null]);
 });
 ok("fi: escapeFormula and unescapeFormula", () => {
   for (const t of fiStrings) {
@@ -2445,6 +2451,13 @@ ok("fi: escapeFormula and unescapeFormula", () => {
   }
   // unescapeFormula leaves text alone that escapeFormula would not have written.
   for (const t of ["'hi", "'", "O'Brien", "plain"]) assert.strictEqual(unescapeFormula(t), t);
+});
+ok("fi: a stricter FORMULA_START still round-trips", () => {
+  const src = fiSrc.replace("const FORMULA_START = /^[=+\\-@\\t\\r]/;", "const FORMULA_START = /^[=+\\-@\\t\\r\\n \\u00a0\\uff1d]/;");
+  assert.notStrictEqual(src, fiSrc);
+  const [esc, unesc] = new Function(src + "\nreturn [escapeFormula, unescapeFormula];")();
+  for (const t of [...fiStrings, "\n=1", " =1", "\u00a0=1", "\uff1d1", "' =1"]) assert.strictEqual(unesc(esc(t)), t, JSON.stringify(t));
+  assert.strictEqual(esc(" =1"), "' =1");
 });
 ok("fi: table rows give what the post says", () => {
   const rows = %%FI_TABLE_JSON%%;
