@@ -2065,7 +2065,10 @@ const isWholeNumber = (min, max) => (text) => {
   if (!/^-?\d+$/.test(text)) return { error: "is not a whole number" };
   const n = Number(text);
   if (!Number.isSafeInteger(n)) return { error: "is too large" };
-  if (n < min || n > max) return { error: `must be between ${min} and ${max}` };
+  if (n < min || n > max) {
+    const [low, high] = [min, max].map((x) => x.toLocaleString("en-US"));
+    return { error: `must be between ${low} and ${high}` };
+  }
   return { value: n };
 };
 
@@ -2220,7 +2223,7 @@ function summarizeErrors(errors, { maxRanges = 4 } = {}) {
     });
 }'''
 
-ERR_USE = r'''// The rows your CSV or Excel parser returned, one array per line of the file.
+ERR_USE = r'''// The rows your CSV or Excel parser returned, one array per row, blank rows kept.
 const rows = [
   ["Name", "Email", "Signup date", "Seats"],
   ["Yui Tanaka", "yui@example.jp", "2026-01-05", "3"],
@@ -2247,13 +2250,20 @@ if (result.moreErrors) {
 ERR_LINES = r'''Email is not an email address: B3 ("ken@example")
 Signup date is not a real date: C3, C8 (2 cells; C3 is "2026-02-31")
 Name is empty: A4
-Seats must be between 1 and 10000: D4, D8 (2 cells; D4 is "0")
+Seats must be between 1 and 10,000: D4, D8 (2 cells; D4 is "0")
 Email is a duplicate: B5 ("Ana@Example.com", first seen in B4)
 Signup date is not a date in the form YYYY-MM-DD: C5 ("31/03/2026")
 Seats is not a whole number: D5 ("1.5")'''
 
 
+ERR_SHEETJS = r'''// With SheetJS: rows and origin from one worksheet.
+const range = XLSX.utils.decode_range(sheet["!ref"]);
+const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true });
+const origin = { row: range.s.r, col: range.s.c }; // B3 -> { row: 2, col: 1 }
+const result = validateRows(rows, 0, columns, FIELDS, { origin });'''
+
 ERR_CELLS = r'''// For a grid: the messages for each cell, by address. Mark these cells.
+// Errors past maxErrors are not here: raise it if every bad cell must show.
 const messagesByCell = new Map();
 for (const e of result.errors) {
   const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : ""}`;

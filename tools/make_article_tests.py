@@ -2391,7 +2391,7 @@ assert "%%" not in LD_TESTS
 out += LD_TESTS
 
 # --- blog/show-import-errors-by-cell-javascript ---
-_err_names = ["ERR_CHECKS", "ERR_VALIDATE", "ERR_SUMMARY", "ERR_USE", "ERR_LINES", "ERR_CELLS"]
+_err_names = ["ERR_CHECKS", "ERR_VALIDATE", "ERR_SUMMARY", "ERR_USE", "ERR_LINES", "ERR_CELLS", "ERR_SHEETJS"]
 ERR_TESTS = r"""
 // --- blog/show-import-errors-by-cell-javascript ---
 {
@@ -2424,9 +2424,9 @@ ok("err: checks accept good values and reject bad ones", () => {
   assert.deepStrictEqual(seats("3"), { value: 3 });
   assert.deepStrictEqual(seats("10000"), { value: 10000 });
   assert.deepStrictEqual(seats("1"), { value: 1 });
-  assert.deepStrictEqual(seats("0"), { error: "must be between 1 and 10000" });
-  assert.deepStrictEqual(seats("-3"), { error: "must be between 1 and 10000" });
-  assert.deepStrictEqual(seats("10001"), { error: "must be between 1 and 10000" });
+  assert.deepStrictEqual(seats("0"), { error: "must be between 1 and 10,000" });
+  assert.deepStrictEqual(seats("-3"), { error: "must be between 1 and 10,000" });
+  assert.deepStrictEqual(seats("10001"), { error: "must be between 1 and 10,000" });
   assert.deepStrictEqual(seats("99999999999999999999"), { error: "is too large" });
   assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740991"), { value: 9007199254740991 });
   assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740993"), { error: "is too large" });
@@ -2581,6 +2581,39 @@ ok("err: summary ranges, limits and quoting", () => {
     { cell: "A9", columnIndex: 0, rowNumber: 9, label: "Name", value: "", message: "is empty" },
   ];
   assert.deepStrictEqual(summarizeErrors(two), ["Name is empty: A2, A9 (2 cells)", "Seats is empty: D2"]);
+});
+ok("err: leading zeros and range messages", () => {
+  assert.deepStrictEqual(isWholeNumber(1, 10000)("007"), { value: 7 });
+  assert.deepStrictEqual(isWholeNumber(1, 10000)("1,000"), { error: "is not a whole number" });
+  assert.deepStrictEqual(isWholeNumber(1, Infinity)("0"), { error: "must be between 1 and \u221e" });
+});
+ok("err: SheetJS rows and origin keep sheet addresses, blank rows included", () => {
+  const { rows: exampleRows, columns } = errExample();
+  // The example table placed at B3 in a saved .xlsx; its blank row (sheet row 8) has no cells at all.
+  const roundTrip = (ws) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "S");
+    const back = XLSX.read(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }), { type: "buffer" });
+    return back.Sheets.S;
+  };
+  const built = XLSX.utils.aoa_to_sheet(exampleRows.slice(0, 5), { origin: "B3" });
+  XLSX.utils.sheet_add_aoa(built, exampleRows.slice(6), { origin: "B9" });
+  built["!ref"] = "B3:E10"; // as Excel saves it: the used range, not from A1
+  const sheet = roundTrip(built);
+  const run = new Function("XLSX", "sheet", "columns", "FIELDS", "validateRows", %%ERR_SHEETJS_JSON%% + "\nreturn { rows, origin, result };");
+  const { rows, origin, result } = run(XLSX, sheet, columns, FIELDS, validateRows);
+  assert.deepStrictEqual(origin, { row: 2, col: 1 });
+  assert.strictEqual(rows.length, exampleRows.length);
+  assert.deepStrictEqual(result.errors.slice(0, 3).map((e) => e.cell), ["C5", "D5", "B6"]);
+  assert.deepStrictEqual(result.valid.map((v) => v.rowNumber), [4, 9]);
+  // A sheet with an empty row 3: blankrows: true keeps it, blankrows: false makes the addresses drift.
+  const gapBuilt = XLSX.utils.aoa_to_sheet([["Name", "Email"], ["A", "x"]]);
+  XLSX.utils.sheet_add_aoa(gapBuilt, [["B", "y"]], { origin: "A4" });
+  const gap = roundTrip(gapBuilt);
+  const g = run(XLSX, gap, { name: 0, email: 1 }, FIELDS, validateRows);
+  assert.deepStrictEqual(g.result.errors.map((e) => e.cell), ["B2", "B4"]);
+  const dropped = XLSX.utils.sheet_to_json(gap, { header: 1, blankrows: false });
+  assert.deepStrictEqual(validateRows(dropped, 0, { name: 0, email: 1 }, FIELDS).errors.map((e) => e.cell), ["B2", "B3"]); // drifted
 });
 ok("err: quoteValue falls back to code points without Intl.Segmenter", () => {
   const src = %%ERR_SUMMARY_JSON%%;
