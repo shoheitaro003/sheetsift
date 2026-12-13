@@ -2036,3 +2036,238 @@ function storedLookalikeGroups(stored, map = LOOKALIKES) {
 storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);
 // [["SKU-10", "SKU-IO"]]
 '''
+
+# --- blog/show-import-errors-by-cell-javascript ---
+ERR_CHECKS = r'''// Each check gets the trimmed text of one cell and returns { value } or
+// { error }. The error completes a sentence that starts with the field's label.
+// isEmail also returns a key: the lowercase address that unique fields compare.
+const isEmail = (text) =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
+    ? { value: text, key: text.toLowerCase() }
+    : { error: "is not an email address" };
+
+const isDate = (text) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return { error: "is not a date in the form YYYY-MM-DD" };
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // setUTCFullYear, unlike Date.UTC, keeps years 0-99 as written.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  // It turns 2026-02-31 into March 3, so compare the parts back.
+  const same = date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+  return same ? { value: text } : { error: "is not a real date" };
+};
+
+const isWholeNumber = (min, max) => (text) => {
+  if (!/^-?\d+$/.test(text)) return { error: "is not a whole number" };
+  const n = Number(text);
+  if (!Number.isSafeInteger(n)) return { error: n > 0 ? "is too large" : "is too small" };
+  if (n < min || n > max) {
+    const [low, high] = [min, max].map((x) => x.toLocaleString("en-US"));
+    return { error: `must be between ${low} and ${high}` };
+  }
+  return { value: n };
+};
+
+const FIELDS = [
+  { key: "name", label: "Name", required: true, check: (text) => ({ value: text }) },
+  { key: "email", label: "Email", required: true, unique: true, check: isEmail },
+  { key: "signupDate", label: "Signup date", check: isDate },
+  { key: "seats", label: "Seats", check: isWholeNumber(1, 10000) },
+];'''
+
+ERR_VALIDATE = r'''// 0 -> "A", 25 -> "Z", 26 -> "AA"
+const columnLetter = (i) =>
+  (i >= 26 ? columnLetter(Math.floor(i / 26) - 1) : "")
+  + String.fromCharCode(65 + (i % 26));
+
+// rows: arrays of cell values from your parser (strings, numbers or empty).
+// headerIndex: which entry of rows is the header.
+// columns: { fieldKey: index in each row }, from your column mapping step.
+// Leave unmapped fields out (not -1 or null).
+// origin: the sheet cell of rows[0][0], 0-based; A1 is { row: 0, col: 0 }.
+function validateRows(rows, headerIndex, columns, fields, options = {}) {
+  const { origin = { row: 0, col: 0 }, maxErrors = 1000 } = options;
+  const result = {
+    fileErrors: [], errors: [], moreErrors: 0, valid: [], badRows: [] };
+  for (const field of fields) {
+    if (field.required && columns[field.key] === undefined) {
+      result.fileErrors.push(`No column for the required field "${field.label}".`);
+    }
+  }
+  if (result.fileErrors.length) return result;
+
+  const mapped = fields.filter((f) => columns[f.key] !== undefined);
+  // For each unique field: converted value -> the cell where it was first seen.
+  const seen = new Map(
+    mapped.filter((f) => f.unique).map((f) => [f.key, new Map()]));
+  for (let i = headerIndex + 1; i < rows.length; i++) {
+    const row = rows[i] ?? [];
+    const texts = mapped.map((f) => String(row[columns[f.key]] ?? "").trim());
+    // A row is blank when its mapped cells are empty; other columns are ignored.
+    if (texts.every((t) => t === "")) continue;
+
+    const rowNumber = origin.row + i + 1; // the number a spreadsheet app shows
+    const data = {};
+    let rowHasError = false;
+    mapped.forEach((field, f) => {
+      const column = origin.col + columns[field.key];
+      const cell = columnLetter(column) + rowNumber;
+      const text = texts[f];
+      const report = (message, note) => {
+        rowHasError = true;
+        // Past maxErrors, errors are only counted, so the list stays small.
+        if (result.errors.length < maxErrors) {
+          result.errors.push({ cell, rowNumber, columnIndex: column, label: field.label,
+            value: text, message, note });
+        } else {
+          result.moreErrors++;
+        }
+      };
+      if (text === "") {
+        if (field.required) report("is empty");
+        else data[field.key] = null;
+        return;
+      }
+      const checked = field.check(text);
+      if ("error" in checked) {
+        report(checked.error);
+        return;
+      }
+      const earlier = seen.get(field.key);
+      if (earlier) {
+        // The first occurrence counts even if its own row has another error.
+        const key = String(checked.key ?? checked.value);
+        if (earlier.has(key)) {
+          report("is a duplicate", `first seen in ${earlier.get(key)}`);
+          return;
+        }
+        earlier.set(key, cell);
+      }
+      data[field.key] = checked.value;
+    });
+    if (rowHasError) result.badRows.push(rowNumber);
+    else result.valid.push({ rowNumber, data });
+  }
+  if (!result.valid.length && !result.badRows.length) {
+    result.fileErrors.push("The file has no data rows.");
+  }
+  return result;
+}'''
+
+ERR_SUMMARY = r'''// Rows [14, 15, 16, 20] -> [{ from: 14, to: 16 }, { from: 20, to: 20 }]
+function rowRanges(rowNumbers) {
+  const ranges = [];
+  for (const n of rowNumbers) {
+    const last = ranges[ranges.length - 1];
+    if (last && n <= last.to) continue; // the same row twice
+    if (last && n === last.to + 1) last.to = n;
+    else ranges.push({ from: n, to: n });
+  }
+  return ranges;
+}
+
+// A cell value in quotes, with quotes and line breaks escaped, cut at max
+// characters. Counting graphemes (what a reader sees as one character)
+// means an emoji is never cut in half.
+// Without Intl.Segmenter, it falls back to code points.
+const graphemes = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+function quoteValue(text, max = 40) {
+  const chars = graphemes
+    ? Array.from(graphemes.segment(text), (part) => part.segment)
+    : Array.from(text);
+  const short = chars.length > max ? chars.slice(0, max - 1).join("") + "…" : text;
+  return JSON.stringify(short);
+}
+
+// One line per column and message, ordered by the first cell of each line
+// (top to bottom, then left to right), so the list reads like the sheet:
+// 'Signup date is not a real date: C3, C8 (2 cells; C3 is "2026-02-31")'
+function summarizeErrors(errors, { maxRanges = 4 } = {}) {
+  const groups = new Map();
+  // Errors you add yourself may come in any order, so sort a copy first.
+  const sorted = [...errors]
+    .sort((a, b) => a.rowNumber - b.rowNumber || a.columnIndex - b.columnIndex);
+  for (const e of sorted) {
+    const key = `${e.columnIndex} ${e.message}`;
+    // A group keeps its first error's fields: that cell is the example.
+    if (!groups.has(key)) groups.set(key, { ...e, rows: [] });
+    const rows = groups.get(key).rows;
+    // A cell reported twice with the same message counts once.
+    if (rows[rows.length - 1] !== e.rowNumber) rows.push(e.rowNumber);
+  }
+  return [...groups.values()]
+    .sort((a, b) => a.rowNumber - b.rowNumber || a.columnIndex - b.columnIndex)
+    .map((g) => {
+      const letter = columnLetter(g.columnIndex);
+      const ranges = rowRanges(g.rows);
+      const shown = ranges.slice(0, maxRanges);
+      const address = ({ from, to }) =>
+        from === to ? `${letter}${from}` : `${letter}${from}:${letter}${to}`;
+      let where = shown.map(address).join(", ");
+      const listed = shown.reduce((sum, { from, to }) => sum + to - from + 1, 0);
+      if (g.rows.length > listed) where += ` and ${g.rows.length - listed} more cells`;
+      const details = [];
+      if (g.rows.length > 1) details.push(`${g.rows.length} cells`);
+      if (g.value !== "") {
+        const example = g.rows.length > 1
+          ? `${g.cell} is ${quoteValue(g.value)}`
+          : quoteValue(g.value);
+        details.push(g.note ? `${example}, ${g.note}` : example);
+      }
+      const extra = details.length ? ` (${details.join("; ")})` : "";
+      return `${g.label} ${g.message}: ${where}${extra}`;
+    });
+}'''
+
+ERR_USE = r'''// The rows your CSV or Excel parser returned, one array per row, blank rows kept.
+const rows = [
+  ["Name", "Email", "Signup date", "Seats"],
+  ["Yui Tanaka", "yui@example.jp", "2026-01-05", "3"],
+  ["Ken Mori", "ken@example", "2026-02-31", "2"],
+  ["", "ana@example.com", "2026-03-01", "0"],
+  ["Ana Silva", "Ana@Example.com", "31/03/2026", "1.5"],
+  [],
+  ["Lee Chen", "lee@example.com", "", ""],
+  ["Bo Berg", "bo@example.com", "2026-13-01", "12000"],
+];
+// From your column mapping step: the field "email" is in index 1 of each row.
+const columns = { name: 0, email: 1, signupDate: 2, seats: 3 };
+
+const result = validateRows(rows, 0, columns, FIELDS);
+const lines = [...result.fileErrors, ...summarizeErrors(result.errors)];
+if (result.moreErrors) {
+  const n = result.moreErrors;
+  lines.push(`${n} more ${n === 1 ? "problem was" : "problems were"} found but not listed.`);
+}
+// result.valid: [{ rowNumber: 2, data: {...} }, { rowNumber: 7, data: {...} }]
+// Show `lines` as plain text (for example with textContent): they contain
+// text from the user's file.'''
+
+ERR_LINES = r'''Email is not an email address: B3 ("ken@example")
+Signup date is not a real date: C3, C8 (2 cells; C3 is "2026-02-31")
+Name is empty: A4
+Seats must be between 1 and 10,000: D4, D8 (2 cells; D4 is "0")
+Email is a duplicate: B5 ("Ana@Example.com", first seen in B4)
+Signup date is not a date in the form YYYY-MM-DD: C5 ("31/03/2026")
+Seats is not a whole number: D5 ("1.5")'''
+
+
+ERR_SHEETJS = r'''// With SheetJS: rows and origin from one worksheet.
+const range = XLSX.utils.decode_range(sheet["!ref"]);
+const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true });
+const origin = { row: range.s.r, col: range.s.c }; // B3 -> { row: 2, col: 1 }
+const result = validateRows(rows, 0, columns, FIELDS, { origin });'''
+
+ERR_CELLS = r'''// For a grid: the messages for each cell, by address. Mark these cells.
+// Errors past maxErrors are not here: raise it if every bad cell must show.
+const messagesByCell = new Map();
+for (const e of result.errors) {
+  const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : ""}`;
+  messagesByCell.set(e.cell, [...(messagesByCell.get(e.cell) ?? []), text]);
+}
+messagesByCell.get("B5"); // ['Email is a duplicate (first seen in B4)']
+messagesByCell.has("A2"); // false'''
