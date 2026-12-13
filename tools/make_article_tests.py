@@ -2430,6 +2430,7 @@ ok("err: checks accept good values and reject bad ones", () => {
   assert.deepStrictEqual(seats("99999999999999999999"), { error: "is too large" });
   assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740991"), { value: 9007199254740991 });
   assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("9007199254740993"), { error: "is too large" });
+  assert.deepStrictEqual(isWholeNumber(-Infinity, Infinity)("-99999999999999999999"), { error: "is too small" });
   for (const bad of ["1.5", "1,000", "1e3", "three", "3 seats", "+3", String(0.1 * 3 * 10 - 1)]) assert.deepStrictEqual(seats(bad), { error: "is not a whole number" }, bad);
 });
 ok("err: columnLetter", () => {
@@ -2550,7 +2551,7 @@ ok("err: summary ranges, limits and quoting", () => {
   assert.deepStrictEqual(rowRanges([14, 15, 16, 20, 22, 23]), [{ from: 14, to: 16 }, { from: 20, to: 20 }, { from: 22, to: 23 }]);
   assert.deepStrictEqual(rowRanges([2, 2, 3]), [{ from: 2, to: 3 }]);
   const many = [2, 3, 5, 7, 9, 11, 12].map((row) => ({ cell: "AB" + row, columnIndex: 27, rowNumber: row, label: "Seats", value: "x", message: "is not a whole number" }));
-  assert.deepStrictEqual(summarizeErrors(many), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9 and 2 more (7 cells; AB2 is "x")']);
+  assert.deepStrictEqual(summarizeErrors(many), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9 and 2 more cells (7 cells; AB2 is "x")']);
   assert.deepStrictEqual(summarizeErrors(many, { maxRanges: 10 }), ['Seats is not a whole number: AB2:AB3, AB5, AB7, AB9, AB11:AB12 (7 cells; AB2 is "x")']);
   assert.deepStrictEqual(summarizeErrors([]), []);
   assert.strictEqual(quoteValue('say "hi"\nnow'), '"say \\"hi\\"\\nnow"');

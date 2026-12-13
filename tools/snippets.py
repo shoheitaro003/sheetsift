@@ -2040,8 +2040,7 @@ storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);
 # --- blog/show-import-errors-by-cell-javascript ---
 ERR_CHECKS = r'''// Each check gets the trimmed text of one cell and returns { value } or
 // { error }. The error completes a sentence that starts with the field's label.
-// An optional key is what unique fields compare. Here it is the whole address
-// in lowercase, so addresses that differ only in case are duplicates.
+// isEmail also returns a key: the lowercase address that unique fields compare.
 const isEmail = (text) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
     ? { value: text, key: text.toLowerCase() }
@@ -2064,7 +2063,7 @@ const isDate = (text) => {
 const isWholeNumber = (min, max) => (text) => {
   if (!/^-?\d+$/.test(text)) return { error: "is not a whole number" };
   const n = Number(text);
-  if (!Number.isSafeInteger(n)) return { error: "is too large" };
+  if (!Number.isSafeInteger(n)) return { error: n > 0 ? "is too large" : "is too small" };
   if (n < min || n > max) {
     const [low, high] = [min, max].map((x) => x.toLocaleString("en-US"));
     return { error: `must be between ${low} and ${high}` };
@@ -2087,6 +2086,7 @@ const columnLetter = (i) =>
 // rows: arrays of cell values from your parser (strings, numbers or empty).
 // headerIndex: which entry of rows is the header.
 // columns: { fieldKey: index in each row }, from your column mapping step.
+// Leave unmapped fields out (not -1 or null).
 // origin: the sheet cell of rows[0][0], 0-based; A1 is { row: 0, col: 0 }.
 function validateRows(rows, headerIndex, columns, fields, options = {}) {
   const { origin = { row: 0, col: 0 }, maxErrors = 1000 } = options;
@@ -2209,7 +2209,7 @@ function summarizeErrors(errors, { maxRanges = 4 } = {}) {
         from === to ? `${letter}${from}` : `${letter}${from}:${letter}${to}`;
       let where = shown.map(address).join(", ");
       const listed = shown.reduce((sum, { from, to }) => sum + to - from + 1, 0);
-      if (g.rows.length > listed) where += ` and ${g.rows.length - listed} more`;
+      if (g.rows.length > listed) where += ` and ${g.rows.length - listed} more cells`;
       const details = [];
       if (g.rows.length > 1) details.push(`${g.rows.length} cells`);
       if (g.value !== "") {
