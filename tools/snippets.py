@@ -2040,7 +2040,8 @@ storedLookalikeGroups(["SKU-10", "SKU-IO", "sku-10", "AB-200"]);
 # --- blog/show-import-errors-by-cell-javascript ---
 ERR_CHECKS = r'''// Each check gets the trimmed text of one cell and returns { value } or
 // { error }. The error completes a sentence that starts with the field's label.
-// An optional key is what unique fields compare: here, the address ignoring case.
+// An optional key is what unique fields compare. Here it is the whole address
+// in lowercase, so addresses that differ only in case are duplicates.
 const isEmail = (text) =>
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)
     ? { value: text, key: text.toLowerCase() }
@@ -2116,7 +2117,7 @@ function validateRows(rows, headerIndex, columns, fields, options = {}) {
         rowHasError = true;
         // Past maxErrors, errors are only counted, so the list stays small.
         if (result.errors.length < maxErrors) {
-          result.errors.push({ cell, column, row: rowNumber, label: field.label,
+          result.errors.push({ cell, rowNumber, columnIndex: column, label: field.label,
             value: text, message, note });
         } else {
           result.moreErrors++;
@@ -2145,7 +2146,7 @@ function validateRows(rows, headerIndex, columns, fields, options = {}) {
       data[field.key] = checked.value;
     });
     if (rowHasError) result.badRows.push(rowNumber);
-    else result.valid.push({ row: rowNumber, data });
+    else result.valid.push({ rowNumber, data });
   }
   if (!result.valid.length && !result.badRows.length) {
     result.fileErrors.push("The file has no data rows.");
@@ -2168,31 +2169,37 @@ function rowRanges(rowNumbers) {
 // A cell value in quotes, with quotes and line breaks escaped, cut at max
 // characters. Counting graphemes (what a reader sees as one character)
 // means an emoji is never cut in half.
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// Without Intl.Segmenter, it falls back to code points.
+const graphemes = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 function quoteValue(text, max = 40) {
-  const chars = Array.from(graphemes.segment(text), (part) => part.segment);
+  const chars = graphemes
+    ? Array.from(graphemes.segment(text), (part) => part.segment)
+    : Array.from(text);
   const short = chars.length > max ? chars.slice(0, max - 1).join("") + "…" : text;
   return JSON.stringify(short);
 }
 
-// One line per column and message, in file order:
+// One line per column and message, ordered by the first cell of each line
+// (top to bottom, then left to right), so the list reads like the sheet:
 // 'Signup date is not a real date: C3, C8 (2 cells; C3 is "2026-02-31")'
 function summarizeErrors(errors, { maxRanges = 4 } = {}) {
   const groups = new Map();
   // Errors you add yourself may come in any order, so sort a copy first.
-  const sorted = [...errors].sort((a, b) => a.row - b.row || a.column - b.column);
+  const sorted = [...errors]
+    .sort((a, b) => a.rowNumber - b.rowNumber || a.columnIndex - b.columnIndex);
   for (const e of sorted) {
-    const key = `${e.column} ${e.message}`;
+    const key = `${e.columnIndex} ${e.message}`;
     // A group keeps its first error's fields: that cell is the example.
     if (!groups.has(key)) groups.set(key, { ...e, rows: [] });
     const rows = groups.get(key).rows;
     // A cell reported twice with the same message counts once.
-    if (rows[rows.length - 1] !== e.row) rows.push(e.row);
+    if (rows[rows.length - 1] !== e.rowNumber) rows.push(e.rowNumber);
   }
   return [...groups.values()]
-    .sort((a, b) => a.row - b.row || a.column - b.column)
+    .sort((a, b) => a.rowNumber - b.rowNumber || a.columnIndex - b.columnIndex)
     .map((g) => {
-      const letter = columnLetter(g.column);
+      const letter = columnLetter(g.columnIndex);
       const ranges = rowRanges(g.rows);
       const shown = ranges.slice(0, maxRanges);
       const address = ({ from, to }) =>
@@ -2233,7 +2240,7 @@ if (result.moreErrors) {
   const n = result.moreErrors;
   lines.push(`${n} more ${n === 1 ? "problem was" : "problems were"} found but not listed.`);
 }
-// result.valid: [{ row: 2, data: {...} }, { row: 7, data: {...} }]
+// result.valid: [{ rowNumber: 2, data: {...} }, { rowNumber: 7, data: {...} }]
 // Show `lines` as plain text (for example with textContent): they contain
 // text from the user's file.'''
 
@@ -2246,7 +2253,7 @@ Signup date is not a date in the form YYYY-MM-DD: C5 ("31/03/2026")
 Seats is not a whole number: D5 ("1.5")'''
 
 
-ERR_CELLS = r'''// For a grid: the messages for each cell, by address.
+ERR_CELLS = r'''// For a grid: the messages for each cell, by address. Mark these cells.
 const messagesByCell = new Map();
 for (const e of result.errors) {
   const text = `${e.label} ${e.message}${e.note ? ` (${e.note})` : ""}`;
