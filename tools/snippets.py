@@ -2271,3 +2271,94 @@ for (const e of result.errors) {
 }
 messagesByCell.get("B5"); // ['Email is a duplicate (first seen in B4)']
 messagesByCell.has("A2"); // false'''
+
+# --- blog/escape-csv-formula-injection-javascript ---
+FI_PROBLEM = r'''// A naive export: each value goes into the file as the user typed it.
+const rows = [["Name", "Note"], ["Ana", "=1+2"]];
+const csv = rows.map((row) => row.join(",")).join("\r\n");
+// Name,Note
+// Ana,=1+2
+'''
+
+FI_ESCAPE = r'''// First characters that make a spreadsheet read a cell as a formula,
+// from OWASP's list: = + - @, tab and carriage return.
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+// Puts a single quote in front of text that could be read as a formula.
+// Text that already starts with a quote gets one too, so that
+// unescapeFormula (step 3) can always undo this exactly.
+function escapeFormula(text) {
+  return FORMULA_START.test(text) || text.startsWith("'") ? "'" + text : text;
+}
+'''
+
+FI_CSV = r'''// One value to one CSV field. Strings are escaped. Finite numbers are
+// written as JavaScript prints them, so -5 stays a number. Anything else
+// throws: convert dates and booleans to text yourself, in the format
+// your users expect.
+function csvField(value) {
+  let text;
+  if (value === null || value === undefined) text = "";
+  else if (typeof value === "string") text = escapeFormula(value);
+  else if (typeof value === "number" && Number.isFinite(value)) text = String(value);
+  else throw new TypeError("Cannot write a value of type " + typeof value + " to CSV");
+  // Quote every field and double the quotes inside it, so a separator,
+  // quote or line break in the value cannot start a new cell.
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function toCsv(rows, separator = ",") {
+  if (![",", ";", "\t", "|"].includes(separator)) throw new RangeError("Use , ; tab or |");
+  return rows.map((row) => row.map(csvField).join(separator)).join("\r\n") + "\r\n";
+}
+'''
+
+FI_EXAMPLE = r'''const rows = [
+  ["Name", "Note", "Balance"],
+  ["Ana", "=1+2", -5],
+  ["Ben", "+81 3 1234 5678", 12.5],
+  ["Cy", 'Said "hi", then left', null],
+];
+console.log(toCsv(rows));
+// "Name","Note","Balance"
+// "Ana","'=1+2","-5"
+// "Ben","'+81 3 1234 5678","12.5"
+// "Cy","Said ""hi"", then left",""
+'''
+
+FI_AMOUNT = r'''// For numeric columns only. Amounts often arrive as strings, for example
+// from a DECIMAL column. Convert one only when it is a finite number that
+// prints back as the same text, so no digits are lost; otherwise keep the
+// string (it is then escaped like any other text).
+function asNumber(text) {
+  const n = Number(text);
+  return Number.isFinite(n) && String(n) === text ? n : text;
+}
+
+asNumber("-12.5");                // -12.5
+asNumber("-12.50");               // "-12.50" (would print as -12.5)
+asNumber("12345678901234567890"); // "12345678901234567890" (too many digits)
+asNumber("Infinity");             // "Infinity" (not finite)
+'''
+
+FI_UNESCAPE = r'''// Undoes escapeFormula. Use it only on files your own toCsv wrote:
+// in other files, a leading quote may be part of the data.
+function unescapeFormula(text) {
+  const rest = text.slice(1);
+  return text.startsWith("'") && (FORMULA_START.test(rest) || rest.startsWith("'")) ? rest : text;
+}
+'''
+
+FI_SHEETJS = r'''import * as XLSX from "xlsx";
+
+const csv = 'Note\r\n=1+2\r\n"=1+2"\r\n"\'=1+2"\r\n';
+const sheet = XLSX.read(csv, { type: "string" }).Sheets.Sheet1;
+sheet.A2.f; // "1+2": read as a formula
+sheet.A3.f; // "1+2": the quotes did not change that
+sheet.A4;   // { t: "s", v: "'=1+2" }: text, no formula
+'''
+
+FI_LO_CMD = r'''# Open export.csv the way LibreOffice Calc does with "Evaluate formulas"
+# on, and save the result as export.xlsx so you can inspect the cells.
+soffice --headless --infilter="CSV:44,34,76,1" --convert-to xlsx export.csv
+'''
