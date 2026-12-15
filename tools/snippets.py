@@ -2429,29 +2429,32 @@ const text = stripBom(readFileSync("export.csv", "utf8"));
 
 XL_CHECK = r'''// Three conversions from Microsoft's list, as rules on the exact cell text.
 // The fourth, letters and numbers to a date, has no published rule, so it is
-// not checked. The first matching rule wins.
+// not checked.
+const isNumberText = (text) => /^\d+(\.\d+)?$/.test(text);
+const significantDigits = (text) => text.replace(".", "").replace(/^0+/, "").length;
+
 const EXCEL_CHANGES = [
-  { pattern: /^0\d+(\.\d+)?$/, change: "loses its leading zeros" },
-  { pattern: /^\d{16,}$/, change: "keeps 15 digits; the rest become 0" },
-  { pattern: /^\d+(\.\d+)?E[+-]?\d+$/i, change: "becomes a number in scientific notation" },
+  { change: "loses its leading zeros", test: (t) => /^0\d+(\.\d+)?$/.test(t) },
+  { change: "keeps only 15 significant digits", test: (t) => isNumberText(t) && significantDigits(t) > 15 },
+  { change: "becomes a number in scientific notation", test: (t) => /^\d+(\.\d+)?E[+-]?\d+$/i.test(t) },
 ];
 
-// How Excel would change this text when it opens the CSV, or null.
-function excelChange(text) {
-  const rule = EXCEL_CHANGES.find((r) => r.pattern.test(text));
-  return rule ? rule.change : null;
+// Every way Excel would change this text when it opens the CSV ([] if none).
+function excelChanges(text) {
+  return EXCEL_CHANGES.filter((rule) => rule.test(text)).map((rule) => rule.change);
 }
 
 // rows: arrays of cells, header row first (the header is checked too).
 // Returns one entry per string cell that Excel would change. row is the
-// row number a spreadsheet shows; column is the header text.
+// row number a spreadsheet shows; column is the header text (undefined
+// for cells to the right of the last header).
 function findExcelChanges(rows) {
   const found = [];
   rows.forEach((row, r) => {
     row.forEach((cell, c) => {
       if (typeof cell !== "string") return; // numbers are already numbers
-      const change = excelChange(cell);
-      if (change) found.push({ row: r + 1, column: rows[0][c], value: cell, change });
+      const changes = excelChanges(cell);
+      if (changes.length) found.push({ row: r + 1, column: rows[0][c], value: cell, changes });
     });
   });
   return found;
@@ -2460,18 +2463,20 @@ function findExcelChanges(rows) {
 
 XL_EXAMPLE = r'''const rows = [
   ["Code", "Tracking", "Part", "Name", "Qty"],
-  ["00123", "12345678901234567890", "12E3", "Ana", 5],
+  ["00123", "01234567890123456789", "12E3", "Ana", 5],
   ["123", "0.5", "E12", "007 Bond", 0],
 ];
 findExcelChanges(rows);
 // [
-//   { row: 2, column: "Code", value: "00123", change: "loses its leading zeros" },
-//   { row: 2, column: "Tracking", value: "12345678901234567890", change: "keeps 15 digits; the rest become 0" },
-//   { row: 2, column: "Part", value: "12E3", change: "becomes a number in scientific notation" }
+//   { row: 2, column: "Code", value: "00123", changes: ["loses its leading zeros"] },
+//   { row: 2, column: "Tracking", value: "01234567890123456789",
+//     changes: ["loses its leading zeros", "keeps only 15 significant digits"] },
+//   { row: 2, column: "Part", value: "12E3", changes: ["becomes a number in scientific notation"] }
 // ]
 '''
 
-XL_XLSX = r'''import * as XLSX from "xlsx";
+XL_XLSX = r'''// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+import * as XLSX from "xlsx";
 
 // rows: arrays of cells, header row first. textColumns: header names whose
 // values must stay exactly as written, such as codes and IDs.
@@ -2485,9 +2490,8 @@ function toXlsx(rows, textColumns) {
     for (let r = 1; r < rows.length; r++) {
       const value = rows[r][c];
       if (value === null || value === undefined) continue; // empty cell
-      const kind = typeof value;
-      if (kind !== "string" && kind !== "number") {
-        throw new TypeError(`${name}, row ${r + 1}: convert the ${kind} to text first`);
+      if (typeof value !== "string" && !Number.isFinite(value)) {
+        throw new TypeError(`${name}, row ${r + 1}: expected text or a finite number`);
       }
       // Store the value as text ("s") with the Text number format ("@"),
       // so a value typed into the cell later also stays text.

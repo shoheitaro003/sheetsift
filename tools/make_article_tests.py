@@ -2899,7 +2899,7 @@ _xl_table = []
 for _t, _row in _re.findall(r'<tr class="xl" data-text="([^"]*)">(.*?)</tr>', _xl_post, _re.S):
     _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
     _xl_table.append([_html.unescape(_t), _cells[1]])
-assert len(_xl_table) == 14, len(_xl_table)
+assert len(_xl_table) == 16, len(_xl_table)
 XL_TESTS = r"""
 // --- blog/csv-export-excel-bom-leading-zeros-javascript ---
 {
@@ -2907,7 +2907,7 @@ const xlX = require(process.env.XLSX_MODULE || "xlsx");
 const xlFs = require("fs");
 const xlOs = require("os");
 const xlPath = require("path");
-const xlCheck = new Function(%%XL_CHECK_JSON%% + "\nreturn { excelChange, findExcelChanges, EXCEL_CHANGES };")();
+const xlCheck = new Function(%%XL_CHECK_JSON%% + "\nreturn { excelChanges, findExcelChanges, EXCEL_CHANGES };")();
 const xlBomSrc = %%XL_BOM_JSON%%;
 // The toXlsx function without the import line and the writeFile call.
 const xlXlsxFn = %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', "").split("\n// In the browser")[0];
@@ -2944,32 +2944,36 @@ ok("xl: Node writes the BOM as EF BB BF and readFileSync keeps it", () => {
     assert.strictEqual(new TextDecoder().decode(bytes), csv);
   } finally { process.chdir(prev); }
 });
-ok("xl: SheetJS 0.18.5 keeps the BOM from a string, not from bytes", () => {
+ok("xl: SheetJS keeps the BOM and the quotes from a string, not from bytes", () => {
   const text = "\ufeff" + xlCsv;
   const fromString = xlX.read(text, { type: "string" }).Sheets.Sheet1.A1.v;
   const fromBytes = xlX.read(Buffer.from(text, "utf8"), { type: "buffer" }).Sheets.Sheet1.A1.v;
   assert.strictEqual(fromBytes, "Code");
-  if (xlX.version === "0.18.5") assert.strictEqual(fromString, "\uFEFF\"Code\"");
-  else console.log("NOTE xl: SheetJS " + xlX.version + " A1 from a string with BOM: " + JSON.stringify(fromString));
+assert.strictEqual(fromString, "\uFEFF\"Code\"");
   assert.strictEqual(xlX.read(text.slice(1), { type: "string" }).Sheets.Sheet1.A1.v, "Code");
 });
 ok("xl: excelChange table rows give what the post says", () => {
   for (const [text, want] of %%XL_TABLE_JSON%%) {
-    const got = xlCheck.excelChange(text);
-    assert.strictEqual(got === null ? "null" : got, want.replace(/ \(not covered, see Limits\)$/, ""), text);
+    const got = xlCheck.excelChanges(text);
+    assert.strictEqual(got.length ? got.join("; ") : "none", want.replace(/ \(not covered, see Limits\)$/, ""), text);
   }
 });
-ok("xl: excelChange edge cases", () => {
-  const { excelChange } = xlCheck;
-  assert.strictEqual(excelChange("123456789012345"), null);
-  assert.strictEqual(excelChange("1234567890123456"), "keeps 15 digits; the rest become 0");
-  assert.strictEqual(excelChange("00"), "loses its leading zeros");
-  assert.strictEqual(excelChange("1e5"), "becomes a number in scientific notation");
-  assert.strictEqual(excelChange("1E+05"), "becomes a number in scientific notation");
-  assert.strictEqual(excelChange("\uff10\uff10\uff11"), null); // full-width digits
-  assert.strictEqual(excelChange("00123\n"), null);
-  assert.strictEqual(excelChange("0x1F"), null);
-  assert.strictEqual(excelChange("1,234"), null);
+ok("xl: excelChanges edge cases", () => {
+  const { excelChanges } = xlCheck;
+  const LZ = "loses its leading zeros", LONG = "keeps only 15 significant digits", SCI = "becomes a number in scientific notation";
+  assert.deepStrictEqual(excelChanges("123456789012345"), []);
+  assert.deepStrictEqual(excelChanges("1234567890123456"), [LONG]);
+  assert.deepStrictEqual(excelChanges("1.234567890123456"), [LONG]);
+  assert.deepStrictEqual(excelChanges("0.123456789012345"), []);
+  assert.deepStrictEqual(excelChanges("01234567890123456789"), [LZ, LONG]);
+  assert.deepStrictEqual(excelChanges("0000000000000001234"), [LZ]);
+  assert.deepStrictEqual(excelChanges("00"), [LZ]);
+  assert.deepStrictEqual(excelChanges("1e5"), [SCI]);
+  assert.deepStrictEqual(excelChanges("1E+05"), [SCI]);
+  assert.deepStrictEqual(excelChanges("1.2.3"), []);
+  assert.deepStrictEqual(excelChanges("00123\n"), []);
+  assert.deepStrictEqual(excelChanges("0x1F"), []);
+  assert.deepStrictEqual(excelChanges("1,234"), []);
   assert.strictEqual(xlCheck.EXCEL_CHANGES.length, 3);
 });
 ok("xl: findExcelChanges example gives what the comment says", () => {
@@ -2981,10 +2985,11 @@ ok("xl: findExcelChanges example gives what the comment says", () => {
 });
 ok("xl: findExcelChanges checks the header, skips numbers and handles ragged rows", () => {
   const got = xlCheck.findExcelChanges([["007", "Name"], [123, "00", "0012"], []]);
+  const LZ = ["loses its leading zeros"];
   assert.deepStrictEqual(got, [
-    { row: 1, column: "007", value: "007", change: "loses its leading zeros" },
-    { row: 2, column: "Name", value: "00", change: "loses its leading zeros" },
-    { row: 2, column: undefined, value: "0012", change: "loses its leading zeros" },
+    { row: 1, column: "007", value: "007", changes: LZ },
+    { row: 2, column: "Name", value: "00", changes: LZ },
+    { row: 2, column: undefined, value: "0012", changes: LZ },
   ]);
   assert.deepStrictEqual(xlCheck.findExcelChanges([]), []);
 });
@@ -3005,8 +3010,10 @@ ok("xl: toXlsx writes text cells that SheetJS reads back exactly", () => {
 ok("xl: toXlsx rejects what it cannot write", () => {
   assert.throws(() => toXlsx(xlRows, ["Code", "SKU"]), (e) => e instanceof Error && e.message === "No column named SKU");
   assert.throws(() => toXlsx([], ["Code"]), /No column named Code/);
-  assert.throws(() => toXlsx([["Code"], [new Date(0)]], ["Code"]), (e) => e instanceof TypeError && e.message === "Code, row 2: convert the object to text first");
-  assert.throws(() => toXlsx([["Code"], [true]], ["Code"]), /convert the boolean to text/);
+  assert.throws(() => toXlsx([["Code"], [new Date(0)]], ["Code"]), (e) => e instanceof TypeError && e.message === "Code, row 2: expected text or a finite number");
+  assert.throws(() => toXlsx([["Code"], [true]], ["Code"]), /row 2: expected text or a finite number/);
+  assert.throws(() => toXlsx([["Code"], [NaN]], ["Code"]), /row 2: expected text or a finite number/);
+  assert.throws(() => toXlsx([["Code"], ["a"], [Infinity]], ["Code"]), /Code, row 3: expected/);
   const plain = toXlsx(xlRows, []);
   assert.strictEqual(plain.Sheets.Export.A3.t, "n");
 });
@@ -3033,6 +3040,11 @@ ok("xl: LibreOffice Calc converts the CSV and keeps the .xlsx text", () => {
   assert.strictEqual(cs.B2.t, "n"); assert.notStrictEqual(String(cs.B2.v), "12345678901234567890");
   assert.strictEqual(cs.C2.t, "n"); assert.strictEqual(cs.C2.v, 12000);
   assert.strictEqual(cs.B3.v, 0.5); assert.strictEqual(cs.C3.t, "s"); // 0.5 and E12 as the post says
+  const pre = xlPath.join(dir, "p"); xlFs.mkdirSync(pre);
+  xlFs.writeFileSync(xlPath.join(pre, "prefix.csv"), '"Code"\r\n"\'00123"\r\n"\t00123"\r\n');
+  execFileSync("soffice", ["-env:UserInstallation=file://" + dir + "/profile", "--headless", "--infilter=CSV:44,34,76,1", "--convert-to", "xlsx", "--outdir", pre, xlPath.join(pre, "prefix.csv")], { stdio: "pipe", timeout: 90000 });
+  const ps = Object.values(xlX.readFile(xlPath.join(pre, "prefix.xlsx")).Sheets)[0];
+  assert.deepStrictEqual([ps.A2.t, ps.A2.v, ps.A3.t, ps.A3.v], ["s", "'00123", "s", "\t00123"]);
   const sub = xlPath.join(dir, "x"); xlFs.mkdirSync(sub);
   xlFs.writeFileSync(xlPath.join(sub, "ours.xlsx"), xlX.write(toXlsx(xlRows, ["Code", "Tracking", "Part"]), { type: "buffer", bookType: "xlsx" }));
   run(["--convert-to", "ods", xlPath.join(sub, "ours.xlsx")]);
