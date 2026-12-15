@@ -2893,4 +2893,207 @@ FI_TESTS = FI_TESTS.replace("%%FI_TABLE_JSON%%", _json.dumps(_fi_table))
 FI_TESTS = FI_TESTS.replace("%%FI_ALL_JSON%%", _json.dumps([globals()[k] for k in _fi_names]))
 assert "%%" not in FI_TESTS
 out += FI_TESTS
+_xl_names = ["XL_MOJIBAKE", "XL_BOM", "XL_NODE", "XL_STRIP", "XL_CHECK", "XL_EXAMPLE", "XL_XLSX"]
+_xl_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/csv-export-excel-bom-leading-zeros-javascript.html")).read()
+_xl_table = []
+for _t, _row in _re.findall(r'<tr class="xl" data-text="([^"]*)">(.*?)</tr>', _xl_post, _re.S):
+    _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
+    _xl_table.append([_html.unescape(_t), _cells[1]])
+assert len(_xl_table) == 14, len(_xl_table)
+XL_TESTS = r"""
+// --- blog/csv-export-excel-bom-leading-zeros-javascript ---
+{
+const xlX = require(process.env.XLSX_MODULE || "xlsx");
+const xlFs = require("fs");
+const xlOs = require("os");
+const xlPath = require("path");
+const xlCheck = new Function(%%XL_CHECK_JSON%% + "\nreturn { excelChange, findExcelChanges, EXCEL_CHANGES };")();
+const xlBomSrc = %%XL_BOM_JSON%%;
+// The toXlsx function without the import line and the writeFile call.
+const xlXlsxFn = %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', "").split("\n// In the browser")[0];
+const toXlsx = new Function("XLSX", xlXlsxFn + "\nreturn toXlsx;")(xlX);
+const xlTmp = () => xlFs.mkdtempSync(xlPath.join(xlOs.tmpdir(), "xl-"));
+const xlRows = [
+  ["Code", "Tracking", "Part", "Name", "Qty"],
+  ["00123", "12345678901234567890", "12E3", "Caf\u00e9", 5],
+  [7, "0.5", "E12", "007 Bond", 0],
+  [null, "", "1E5", "x", 1],
+];
+const xlCsv = xlRows.map((row) => row.map((v) => (v === null ? "" : '"' + String(v).replaceAll('"', '""') + '"')).join(",") + "\r\n").join("");
+
+ok("xl: the mojibake line gives what the comment says", () => {
+  const got = new Function(%%XL_MOJIBAKE_JSON%%.replace("new TextDecoder", "return new TextDecoder"))();
+  assert.strictEqual(got, "Caf\u00c3\u00a9");
+  assert(%%XL_MOJIBAKE_JSON%%.includes('"Caf\\u00c3\\u00a9" (shows as Caf\u00c3\u00a9)'));
+});
+ok("xl: Node writes the BOM as EF BB BF and readFileSync keeps it", () => {
+  const dir = xlTmp(); const prev = process.cwd(); process.chdir(dir);
+  try {
+    const BOM = "\ufeff"; const csv = xlCsv;
+    new Function("BOM", "csv", "writeFileSync", %%XL_NODE_JSON%%.replace('import { writeFileSync } from "node:fs";\n', ""))(BOM, csv, xlFs.writeFileSync);
+    const bytes = xlFs.readFileSync("export.csv");
+    assert.deepStrictEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert(bytes.subarray(3).equals(Buffer.from(csv, "utf8")));
+    const raw = xlFs.readFileSync("export.csv", "utf8");
+    assert.strictEqual(raw[0], BOM);
+    assert.strictEqual(raw.split(",")[0], '"\ufeffCode"'.replace('"\ufeff', '\ufeff"'));
+    const strip = new Function("BOM", "readFileSync", %%XL_STRIP_JSON%%.replace('import { readFileSync } from "node:fs";\n', "") + "\nreturn [text, stripBom];")(BOM, xlFs.readFileSync);
+    assert.strictEqual(strip[0], csv);
+    assert.strictEqual(strip[1]("Code"), "Code");
+    assert.strictEqual(strip[1](BOM + BOM + "Code"), BOM + "Code"); // removes one only
+    assert.strictEqual(new TextDecoder().decode(bytes), csv);
+  } finally { process.chdir(prev); }
+});
+ok("xl: SheetJS 0.18.5 keeps the BOM from a string, not from bytes", () => {
+  const text = "\ufeff" + xlCsv;
+  const fromString = xlX.read(text, { type: "string" }).Sheets.Sheet1.A1.v;
+  const fromBytes = xlX.read(Buffer.from(text, "utf8"), { type: "buffer" }).Sheets.Sheet1.A1.v;
+  assert.strictEqual(fromBytes, "Code");
+  if (xlX.version === "0.18.5") assert.strictEqual(fromString, "\uFEFF\"Code\"");
+  else console.log("NOTE xl: SheetJS " + xlX.version + " A1 from a string with BOM: " + JSON.stringify(fromString));
+  assert.strictEqual(xlX.read(text.slice(1), { type: "string" }).Sheets.Sheet1.A1.v, "Code");
+});
+ok("xl: excelChange table rows give what the post says", () => {
+  for (const [text, want] of %%XL_TABLE_JSON%%) {
+    const got = xlCheck.excelChange(text);
+    assert.strictEqual(got === null ? "null" : got, want.replace(/ \(not covered, see Limits\)$/, ""), text);
+  }
+});
+ok("xl: excelChange edge cases", () => {
+  const { excelChange } = xlCheck;
+  assert.strictEqual(excelChange("123456789012345"), null);
+  assert.strictEqual(excelChange("1234567890123456"), "keeps 15 digits; the rest become 0");
+  assert.strictEqual(excelChange("00"), "loses its leading zeros");
+  assert.strictEqual(excelChange("1e5"), "becomes a number in scientific notation");
+  assert.strictEqual(excelChange("1E+05"), "becomes a number in scientific notation");
+  assert.strictEqual(excelChange("\uff10\uff10\uff11"), null); // full-width digits
+  assert.strictEqual(excelChange("00123\n"), null);
+  assert.strictEqual(excelChange("0x1F"), null);
+  assert.strictEqual(excelChange("1,234"), null);
+  assert.strictEqual(xlCheck.EXCEL_CHANGES.length, 3);
+});
+ok("xl: findExcelChanges example gives what the comment says", () => {
+  const src = %%XL_EXAMPLE_JSON%%;
+  const [code, comment] = src.split("findExcelChanges(rows);\n");
+  const want = eval("(" + comment.split("\n").filter((l) => l.startsWith("//")).map((l) => l.slice(3)).join("\n") + ")");
+  const got = new Function("findExcelChanges", code + "\nreturn findExcelChanges(rows);")(xlCheck.findExcelChanges);
+  assert.deepStrictEqual(got, want);
+});
+ok("xl: findExcelChanges checks the header, skips numbers and handles ragged rows", () => {
+  const got = xlCheck.findExcelChanges([["007", "Name"], [123, "00", "0012"], []]);
+  assert.deepStrictEqual(got, [
+    { row: 1, column: "007", value: "007", change: "loses its leading zeros" },
+    { row: 2, column: "Name", value: "00", change: "loses its leading zeros" },
+    { row: 2, column: undefined, value: "0012", change: "loses its leading zeros" },
+  ]);
+  assert.deepStrictEqual(xlCheck.findExcelChanges([]), []);
+});
+ok("xl: toXlsx writes text cells that SheetJS reads back exactly", () => {
+  const wb = toXlsx(xlRows, ["Code", "Tracking", "Part"]);
+  const back = xlX.read(xlX.write(wb, { type: "buffer", bookType: "xlsx" }), { type: "buffer", cellNF: true });
+  assert.deepStrictEqual(back.SheetNames, ["Export"]);
+  const s = back.Sheets.Export;
+  for (const [a, v] of [["A2", "00123"], ["B2", "12345678901234567890"], ["C2", "12E3"], ["A3", "7"], ["B3", "0.5"], ["C3", "E12"], ["B4", ""], ["C4", "1E5"]]) {
+    assert.strictEqual(s[a].t, "s", a); assert.strictEqual(s[a].v, v, a); assert.strictEqual(s[a].z, "@", a);
+  }
+  assert.strictEqual(s.A4, undefined); // null stays empty
+  assert.strictEqual(s.E2.t, "n"); assert.strictEqual(s.E2.v, 5);
+  assert.strictEqual(s.D2.v, "Caf\u00e9");
+  assert.strictEqual(s.A1.v, "Code");
+  assert.notStrictEqual(String(Number("12345678901234567890")), "12345678901234567890");
+});
+ok("xl: toXlsx rejects what it cannot write", () => {
+  assert.throws(() => toXlsx(xlRows, ["Code", "SKU"]), (e) => e instanceof Error && e.message === "No column named SKU");
+  assert.throws(() => toXlsx([], ["Code"]), /No column named Code/);
+  assert.throws(() => toXlsx([["Code"], [new Date(0)]], ["Code"]), (e) => e instanceof TypeError && e.message === "Code, row 2: convert the object to text first");
+  assert.throws(() => toXlsx([["Code"], [true]], ["Code"]), /convert the boolean to text/);
+  const plain = toXlsx(xlRows, []);
+  assert.strictEqual(plain.Sheets.Export.A3.t, "n");
+});
+ok("xl: XLSX.writeFile from the snippet writes export.xlsx in Node", () => {
+  const dir = xlTmp(); const prev = process.cwd(); process.chdir(dir);
+  try {
+    new Function("XLSX", "rows", %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', ""))(xlX, xlRows);
+    assert.strictEqual(xlX.readFile("export.xlsx").Sheets.Export.A2.v, "00123");
+  } finally { process.chdir(prev); }
+});
+ok("xl: LibreOffice Calc converts the CSV and keeps the .xlsx text", () => {
+  const { execFileSync } = require("child_process");
+  try { execFileSync("soffice", ["--version"], { encoding: "utf8" }); }
+  catch (e) { if (process.env.CI) throw e; console.log("SKIP xl libreoffice (no soffice)"); return; }
+  const dir = xlTmp();
+  const run = (args) => execFileSync("soffice", ["-env:UserInstallation=file://" + dir + "/profile", "--headless", ...args, "--outdir", dir], { stdio: "pipe", timeout: 90000 });
+  xlFs.writeFileSync(xlPath.join(dir, "export.csv"), "\ufeff" + xlCsv);
+  run(["--infilter=CSV:44,34,76,1", "--convert-to", "xlsx", xlPath.join(dir, "export.csv")]);
+  const c = xlX.readFile(xlPath.join(dir, "export.xlsx")).Sheets;
+  const cs = c[Object.keys(c)[0]];
+  assert.strictEqual(cs.A1.v, "Code"); // the BOM is not part of the header
+  assert.strictEqual(cs.D2.v, "Caf\u00e9");
+  assert.strictEqual(cs.A2.t, "n"); assert.strictEqual(cs.A2.v, 123);
+  assert.strictEqual(cs.B2.t, "n"); assert.notStrictEqual(String(cs.B2.v), "12345678901234567890");
+  assert.strictEqual(cs.C2.t, "n"); assert.strictEqual(cs.C2.v, 12000);
+  assert.strictEqual(cs.B3.v, 0.5); assert.strictEqual(cs.C3.t, "s"); // 0.5 and E12 as the post says
+  const sub = xlPath.join(dir, "x"); xlFs.mkdirSync(sub);
+  xlFs.writeFileSync(xlPath.join(sub, "ours.xlsx"), xlX.write(toXlsx(xlRows, ["Code", "Tracking", "Part"]), { type: "buffer", bookType: "xlsx" }));
+  run(["--convert-to", "ods", xlPath.join(sub, "ours.xlsx")]);
+  const o = xlX.readFile(xlPath.join(dir, "ours.ods")).Sheets;
+  const os = o[Object.keys(o)[0]];
+  for (const [a, v] of [["A2", "00123"], ["B2", "12345678901234567890"], ["C2", "12E3"]]) { assert.strictEqual(os[a].t, "s", a); assert.strictEqual(os[a].v, v, a); }
+});
+ok("xl: downloads, BOM handling and toXlsx in Chromium", async () => {
+  let chromium;
+  try { ({ chromium } = require("playwright")); } catch (e) { if (process.env.CI) throw e; console.log("SKIP xl chromium (no playwright)"); return; }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ acceptDownloads: true });
+    const csv = xlCsv;
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.evaluate(([src, csv]) => { new Function("csv", src + "\ndownloadCsvForExcel(csv, 'export.csv');")(csv); }, [xlBomSrc, csv]),
+    ]);
+    assert.strictEqual(download.suggestedFilename(), "export.csv");
+    const bytes = xlFs.readFileSync(await download.path());
+    assert.deepStrictEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert(bytes.subarray(3).equals(Buffer.from(csv, "utf8")));
+    // Without "BOM +", the charset in the type adds nothing.
+    const [plain] = await Promise.all([
+      page.waitForEvent("download"),
+      page.evaluate(([src, csv]) => { new Function("csv", src.replace("[BOM + csv]", "[csv]") + "\ndownloadCsvForExcel(csv, 'plain.csv');")(csv); }, [xlBomSrc, csv]),
+    ]);
+    assert(xlFs.readFileSync(await plain.path()).equals(Buffer.from(csv, "utf8")));
+    const got = await page.evaluate(async ([src, csv]) => {
+      let error = null;
+      try { new Function("csv", src + "\ndownloadCsvForExcel(BOM + csv, 'x.csv');")(csv); } catch (e) { error = e.message; }
+      const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(csv)]);
+      return [error, await new File([bytes], "a.csv").text(), new TextDecoder().decode(bytes)];
+    }, [xlBomSrc, csv]);
+    assert.deepStrictEqual(got, ["csv already starts with a BOM", csv, csv]);
+    await page.addScriptTag({ path: xlPath.join(xlPath.dirname(require.resolve(process.env.XLSX_MODULE || "xlsx")), "dist", "xlsx.full.min.js") });
+    const [xdl] = await Promise.all([
+      page.waitForEvent("download"),
+      page.evaluate(([src, rows]) => { new Function("rows", src.replace('import * as XLSX from "xlsx";\n', ""))(rows); }, [%%XL_XLSX_JSON%%, xlRows]),
+    ]);
+    assert.strictEqual(xdl.suggestedFilename(), "export.xlsx");
+    const s = xlX.read(xlFs.readFileSync(await xdl.path()), { type: "buffer" }).Sheets.Export;
+    assert.strictEqual(s.A2.v, "00123"); assert.strictEqual(s.B2.v, "12345678901234567890"); assert.strictEqual(s.A3.v, "7");
+  } finally { await browser.close(); }
+});
+ok("xl: escapeFormula from the formula post turns =\"00123\" into text", () => {
+  const escapeFormula = new Function(%%XL_FI_ESCAPE_JSON%% + "\nreturn escapeFormula;")();
+  assert.strictEqual(escapeFormula('="00123"'), "'=\"00123\"");
+  assert.strictEqual(String(1e21), "1e+21");
+});
+ok("xl: snippets have no invisible characters", () => {
+  for (const s of %%XL_ALL_JSON%%) assert(!/[\u0000-\u0009\u000b-\u001f\u007f-\u00a0\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/.test(s));
+});
+}
+"""
+for _k in _xl_names:
+    XL_TESTS = XL_TESTS.replace("%%" + _k + "%%", globals()[_k])
+    XL_TESTS = XL_TESTS.replace("%%" + _k + "_JSON%%", _json.dumps(globals()[_k]))
+XL_TESTS = XL_TESTS.replace("%%XL_FI_ESCAPE_JSON%%", _json.dumps(FI_ESCAPE))
+XL_TESTS = XL_TESTS.replace("%%XL_TABLE_JSON%%", _json.dumps(_xl_table))
+XL_TESTS = XL_TESTS.replace("%%XL_ALL_JSON%%", _json.dumps([globals()[k] for k in _xl_names]))
+assert "%%" not in XL_TESTS
+out += XL_TESTS
 open(sys.argv[1] if len(sys.argv) > 1 else "/dev/stdout", "w").write(out)

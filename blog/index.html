@@ -25,6 +25,7 @@
 <h1>The SheetSift blog</h1>
 <p class="meta">Practical notes on importing the spreadsheets real customers send.</p>
 <ul class="posts">
+<li><a href="csv-export-excel-bom-leading-zeros-javascript/">CSV export for Excel: keep accents, leading zeros and long IDs</a><p>Excel can show CafÃ©, drop leading zeros and round long IDs when it opens your CSV export. Add a BOM, find the cells it will change, or export .xlsx.</p></li>
 <li><a href="escape-csv-formula-injection-javascript/">Prevent CSV formula injection when exporting in JavaScript</a><p>User text like =1+2 or @SUM(A1) can run as a formula when your CSV export is opened in a spreadsheet. A tested escape, its undo, and what LibreOffice shows.</p></li>
 <li><a href="show-import-errors-by-cell-javascript/">Show CSV and Excel import errors by cell address in JavaScript</a><p>Tell users &quot;Signup date is not a real date: C3, C8&quot; instead of &quot;Invalid file&quot;. Tested plain JavaScript that checks every cell and groups the errors.</p></li>
 <li><a href="catch-letter-digit-mixups-product-codes-javascript/">Find O vs 0 and I vs 1 mixups in product codes in JavaScript</a><p>SKU-IO typed for SKU-10 passes an exact-match import check. Tested JavaScript that flags codes differing only by O/0, I/1 or l/1, with no dependencies.</p></li>
