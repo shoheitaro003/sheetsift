@@ -2893,7 +2893,7 @@ FI_TESTS = FI_TESTS.replace("%%FI_TABLE_JSON%%", _json.dumps(_fi_table))
 FI_TESTS = FI_TESTS.replace("%%FI_ALL_JSON%%", _json.dumps([globals()[k] for k in _fi_names]))
 assert "%%" not in FI_TESTS
 out += FI_TESTS
-_xl_names = ["XL_MOJIBAKE", "XL_BOM", "XL_NODE", "XL_STRIP", "XL_CHECK", "XL_EXAMPLE", "XL_XLSX"]
+_xl_names = ["XL_MOJIBAKE", "XL_BOM", "XL_NODE", "XL_STRIP", "XL_CHECK", "XL_EXAMPLE", "XL_XLSX", "XL_XLSX_NODE"]
 _xl_post = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content/posts/csv-export-excel-bom-leading-zeros-javascript.html")).read()
 _xl_table = []
 for _t, _row in _re.findall(r'<tr class="xl" data-text="([^"]*)">(.*?)</tr>', _xl_post, _re.S):
@@ -2910,7 +2910,7 @@ const xlPath = require("path");
 const xlCheck = new Function(%%XL_CHECK_JSON%% + "\nreturn { excelChanges, findExcelChanges, EXCEL_CHANGES };")();
 const xlBomSrc = %%XL_BOM_JSON%%;
 // The toXlsx function without the import line and the writeFile call.
-const xlXlsxFn = %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', "").split("\n// In the browser")[0];
+const xlXlsxFn = %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', "").split("\n// Browser: this")[0];
 const toXlsx = new Function("XLSX", xlXlsxFn + "\nreturn toXlsx;")(xlX);
 const xlTmp = () => xlFs.mkdtempSync(xlPath.join(xlOs.tmpdir(), "xl-"));
 const xlRows = [
@@ -3018,6 +3018,12 @@ ok("xl: findExcelChanges checks the header, skips numbers and handles ragged row
     { row: 2, column: undefined, value: "0012", changes: LZ },
   ]);
   assert.deepStrictEqual(xlCheck.findExcelChanges([]), []);
+  // Whole numbers and BigInt become the same digits in a CSV; other values are skipped.
+  const nums = xlCheck.findExcelChanges([["A"], [4901234567894], [12345678901234567890n], [0.1 + 0.2], [null], [true], [5], [NaN]]);
+  assert.deepStrictEqual(nums.map((f) => [f.row, f.value, f.changes]), [
+    [2, "4901234567894", ["is shown in scientific notation"]],
+    [3, "12345678901234567890", ["keeps only 15 significant digits"]],
+  ]);
 });
 ok("xl: toXlsx writes text cells that SheetJS reads back exactly", () => {
   const wb = toXlsx(xlRows, ["Code", "Tracking", "Part"]);
@@ -3057,6 +3063,18 @@ ok("xl: XLSX.writeFile from the snippet writes export.xlsx in Node", () => {
     new Function("XLSX", "rows", %%XL_XLSX_JSON%%.replace('import * as XLSX from "xlsx";\n', ""))(xlX, xlRows);
     assert.strictEqual(xlX.readFile("export.xlsx").Sheets.Export.A2.v, "00123");
   } finally { process.chdir(prev); }
+});
+ok("xl: the Node snippet works as an ES module with the installed SheetJS", () => {
+  const { execFileSync } = require("child_process");
+  const dir = xlTmp();
+  xlFs.mkdirSync(xlPath.join(dir, "node_modules"));
+  const pkg = xlPath.dirname(require.resolve(process.env.XLSX_MODULE || "xlsx"));
+  xlFs.symlinkSync(pkg, xlPath.join(dir, "node_modules", "xlsx"));
+  // The real import lines run here; only the browser call is left out.
+  const src = %%XL_XLSX_JSON%%.split("\n// Browser: this")[0] + "\nconst rows = " + JSON.stringify(xlRows) + ";\n" + %%XL_XLSX_NODE_JSON%%;
+  xlFs.writeFileSync(xlPath.join(dir, "run.mjs"), src);
+  execFileSync(process.execPath, ["run.mjs"], { cwd: dir, stdio: "pipe" });
+  assert.strictEqual(xlX.read(xlFs.readFileSync(xlPath.join(dir, "export.xlsx")), { type: "buffer" }).Sheets.Export.A2.v, "00123");
 });
 ok("xl: LibreOffice Calc converts the CSV and keeps the .xlsx text", () => {
   const { execFileSync } = require("child_process");

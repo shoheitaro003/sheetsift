@@ -2406,8 +2406,8 @@ function downloadCsvForExcel(csv, filename) {
   link.href = url;
   link.download = filename;
   link.click();
-  // Release the blob after the click has started the download.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Release the blob later, when the browser has had time to read it.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 '''
 
@@ -2460,7 +2460,8 @@ function excelChanges(text) {
 
 // rows: arrays of cells, header row first (the header is checked too).
 // skipColumns: header names to leave out, such as columns of real dates.
-// Returns one entry per string cell that Excel may change. row is the
+// Checks strings and whole numbers (number or BigInt), because a CSV holds
+// both as plain digits. Returns one entry per cell Excel may change: row is the
 // row number a spreadsheet shows; column is the header text (undefined
 // for cells to the right of the last header).
 function findExcelChanges(rows, skipColumns = []) {
@@ -2468,9 +2469,11 @@ function findExcelChanges(rows, skipColumns = []) {
   rows.forEach((row, r) => {
     row.forEach((cell, c) => {
       const column = rows[0][c];
-      if (typeof cell !== "string" || skipColumns.includes(column)) return;
-      const changes = excelChanges(cell);
-      if (changes.length) found.push({ row: r + 1, column, value: cell, changes });
+      const checked = typeof cell === "string" || typeof cell === "bigint" || Number.isInteger(cell);
+      if (!checked || skipColumns.includes(column)) return;
+      const value = String(cell);
+      const changes = excelChanges(value);
+      if (changes.length) found.push({ row: r + 1, column, value, changes });
     });
   });
   return found;
@@ -2532,6 +2535,12 @@ function toXlsx(rows, textColumns) {
   return workbook;
 }
 
-// In the browser this starts a download; in Node it writes the file.
+// Browser: this starts a download.
 XLSX.writeFile(toXlsx(rows, ["Code", "Tracking", "Part"]), "export.xlsx");
+'''
+
+XL_XLSX_NODE = r'''import { writeFileSync } from "node:fs";
+
+const workbook = toXlsx(rows, ["Code", "Tracking", "Part"]);
+writeFileSync("export.xlsx", XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
 '''

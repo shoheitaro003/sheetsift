@@ -55,7 +55,7 @@ date: 2026-12-16
 <h2>Step 2: find the cells Excel may change</h2>
 <p>A CSV file has no types: the program that opens it decides what is a number or a date. So check the rows before you export them. This is what <code>findExcelChanges</code> returns:</p>
 {{code:XL_EXAMPLE}}
-<p>And this is the code. It has one rule for each change described above, plus one for a lost plus sign, which we saw in LibreOffice Calc: <code>+819012345678</code> became a number without the <code>+</code>.</p>
+<p>And this is the code. The rules are independent, so one cell can match several. The limits of 12 and 15 digits come from the Microsoft pages above. There is one rule for each change described above, plus one for a lost plus sign, which we saw in LibreOffice Calc: <code>+819012345678</code> became a number without the <code>+</code>.</p>
 {{code:XL_CHECK}}
 <p>The date rule says "may" on purpose. Microsoft does not publish the full list of shapes Excel reads as dates, and it can depend on the user's regional settings. The rule covers every example quoted above and shapes close to them, so it also reports some text that Excel leaves alone, such as <code>JUN32</code>. A false warning costs you little; a changed ID costs your user the data.</p>
 <p>Real dates match the rule as well. Pass those columns in <code>skipColumns</code>, as with <code>Shipped</code> above.</p>
@@ -88,6 +88,8 @@ date: 2026-12-16
 <p>An .xlsx file stores a type with each cell, so a code saved as text stays text. Microsoft's page <a href="https://support.microsoft.com/en-us/office/keep-leading-zeros-and-large-numbers-1bf7b935-36e1-4985-842f-5dfa51f85fe7">Keeping leading zeros and large numbers</a> (updated 2026-11-26) also says number codes of 16 digits or more must use a text format.</p>
 <p>The install line uses SheetJS's own server because <a href="https://cdn.sheetjs.com/xlsx">its releases since 0.18.6 are distributed there</a> (undated page, read 2026-12-16).</p>
 {{code:XL_XLSX}}
+<p>In Node, write the bytes yourself:</p>
+{{code:XL_XLSX_NODE}}
 <p>Choose the columns by what they mean, not only by what <code>findExcelChanges</code> reports today. A code column can hold <code>123</code> in this export and <code>00123</code> in the next. Use the <code>columns</code> list from step 2 to catch the ones you forgot.</p>
 <p>The function stops with an error when a column name is missing or appears twice. It also stops when a text column holds a date, a boolean, <code>NaN</code> or an integer too large for a JavaScript number. Load long IDs from your database as strings (or BigInt): once a 20-digit ID has been a JavaScript number, its last digits are gone.</p>
 <p>Columns you do not list keep their JavaScript type: numbers stay numbers, and a date string such as <code>2026-12-16</code> arrives as text, not as a date. Our post on <a href="../read-excel-dates-javascript-sheetjs/">Excel dates in SheetJS</a> covers the time zone problems to know about before you switch to real date cells.</p>
@@ -108,7 +110,7 @@ date: 2026-12-16
 
 <h2>Limits</h2>
 <ul>
-<li><strong>Not tested in Excel.</strong> Open one exported file in the Excel version your users have before you ship.</li>
+<li><strong>Check one file yourself.</strong> Our tests have no Excel, so open one export in the version your users have before you ship.</li>
 <li><strong>An empty result is not a guarantee.</strong> <code>findExcelChanges</code> does not report text with spaces around it, currency signs, thousands separators (<code>1,234</code>), percentages (<code>5%</code>), <code>TRUE</code>, times (<code>12:30</code>), timestamps, or dates written with dots (<code>1.2.2026</code>). Neither does it report <code>1.10</code>, which Calc turns into the number 1.1 (tested), so list version numbers as text columns.</li>
 <li><strong>Everything in one column?</strong> Microsoft's <a href="https://support.microsoft.com/en-us/excel/get-started/import-or-export-text-txt-or-csv-files">import and export page</a> (updated 2026-11-19) describes a Windows "List separator" setting for .csv files. If a user's setting is a semicolon, a comma file may not split into columns. An .xlsx file has no separator.</li>
 <li><strong>Formulas.</strong> Text that starts with <code>=</code> needs its own handling in CSV; see <a href="../escape-csv-formula-injection-javascript/">Prevent CSV formula injection when exporting</a>. The CSV writer there works with the BOM from step 1.</li>
