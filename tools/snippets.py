@@ -2383,3 +2383,164 @@ function downloadCsv(csv, filename) {
 
 downloadCsv(toCsv(rows), "export.csv");
 '''
+
+XL_MOJIBAKE = r'''// "Café" saved as UTF-8 is the bytes 43 61 66 C3 A9. A program that reads
+// them as Windows-1252, a legacy Western encoding, turns the two bytes
+// of the accented letter into two characters.
+const bytes = new TextEncoder().encode("Caf\u00e9");
+new TextDecoder("windows-1252").decode(bytes); // "Caf\u00c3\u00a9" (shows as CafÃ©)
+'''
+
+XL_BOM = r'''// The byte order mark (BOM): the character U+FEFF at the very start of the
+// text. In UTF-8 it is written as the three bytes EF BB BF.
+const BOM = "\ufeff";
+
+// Browser only: save CSV text as a UTF-8 file that starts with a BOM.
+// csv: the text from your CSV writer, without a BOM.
+function downloadCsvForExcel(csv, filename) {
+  // A second BOM would become an invisible character in the first header.
+  if (csv.startsWith(BOM)) throw new Error("csv already starts with a BOM");
+  const blob = new Blob([BOM + csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  // Release the blob later, when the browser has had time to read it.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+'''
+
+XL_NODE = r'''// Node: writeFileSync writes a string as UTF-8, so the BOM becomes EF BB BF.
+// BOM is the constant above; csv is the text from your CSV writer.
+import { writeFileSync } from "node:fs";
+
+writeFileSync("export.csv", BOM + csv);
+'''
+
+XL_STRIP = r'''import { readFileSync } from "node:fs";
+
+// readFileSync(path, "utf8") keeps the BOM, so the first header would be
+// "\ufeffCode", which is not equal to "Code". Remove it before parsing.
+const stripBom = (text) => (text.startsWith(BOM) ? text.slice(1) : text);
+
+const text = stripBom(readFileSync("export.csv", "utf8"));
+'''
+
+XL_CHECK = r'''const isNumberText = (text) => /^[+-]?\d+(\.\d+)?$/.test(text);
+const wholeDigits = (text) => text.replace(/^[+-]?0*/, "").split(".")[0].length;
+// Zeros at either end only set the size of a number, so they are not significant.
+const significantDigits = (text) => text.replace(/[+.-]/g, "").replace(/^0+|0+$/g, "").length;
+
+const MONTH = "(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?" +
+  "|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)";
+const DATE_SHAPES = [
+  new RegExp(`^${MONTH}[ ./-]?\\d{1,4}(,? \\d{4})?$`, "i"), // SEPT2, Mar-2026, Mar 5, 2026
+  new RegExp(`^\\d{1,4}[ ./-]?${MONTH}([ ./-]?\\d{1,4})?$`, "i"), // 2-Dec, 3MAR26
+  /^\d{1,2}[/-](\d{1,2}([/-]\d{1,4})?|\d{4})$/, // 12/2, 11-53, 1-2-3, 12/2026
+  /^\d{4}[/-]\d{1,2}([/-]\d{1,2})?$/, // 2026-12, 2026-12-16
+];
+
+const EXCEL_CHANGES = [
+  { change: "loses its leading zeros", test: (t) => /^[+-]?0\d+(\.\d+)?$/.test(t) },
+  { change: "loses its plus sign", test: (t) => isNumberText(t) && t.startsWith("+") },
+  { change: "keeps only 15 significant digits", test: (t) => isNumberText(t) && significantDigits(t) > 15 },
+  {
+    change: "is shown in scientific notation",
+    test: (t) => isNumberText(t) && wholeDigits(t) >= 12 && significantDigits(t) <= 15,
+  },
+  { change: "becomes a number in scientific notation", test: (t) => /^[+-]?\d+(\.\d+)?E[+-]?\d+$/i.test(t) },
+  { change: "may become a date", test: (t) => DATE_SHAPES.some((shape) => shape.test(t)) },
+];
+
+// Every way Excel may change this text when it opens the CSV ([] if none).
+function excelChanges(text) {
+  return EXCEL_CHANGES.filter((rule) => rule.test(text)).map((rule) => rule.change);
+}
+
+// rows: arrays of cells, header row first (the header is checked too).
+// skipColumns: header names to leave out, such as columns of real dates.
+// Checks strings and whole numbers (number or BigInt), because a CSV holds
+// both as plain digits. Returns one entry per cell Excel may change: row is the
+// row number a spreadsheet shows; column is the header text (undefined
+// for cells to the right of the last header).
+function findExcelChanges(rows, skipColumns = []) {
+  const found = [];
+  rows.forEach((row, r) => {
+    row.forEach((cell, c) => {
+      const column = rows[0][c];
+      const checked = typeof cell === "string" || typeof cell === "bigint" || Number.isInteger(cell);
+      if (!checked || skipColumns.includes(column)) return;
+      const value = String(cell);
+      const changes = excelChanges(value);
+      if (changes.length) found.push({ row: r + 1, column, value, changes });
+    });
+  });
+  return found;
+}
+'''
+
+XL_EXAMPLE = r'''const rows = [
+  ["Code", "Tracking", "Part", "Shipped", "Qty"],
+  ["00123", "12345678901234567890", "12E3", "2026-12-16", 5],
+  ["123", "0.5", "SEPT2", "2026-12-17", 0],
+];
+const found = findExcelChanges(rows, ["Shipped"]);
+// [
+//   { row: 2, column: "Code", value: "00123", changes: ["loses its leading zeros"] },
+//   { row: 2, column: "Tracking", value: "12345678901234567890", changes: ["keeps only 15 significant digits"] },
+//   { row: 2, column: "Part", value: "12E3", changes: ["becomes a number in scientific notation"] },
+//   { row: 3, column: "Part", value: "SEPT2", changes: ["may become a date"] }
+// ]
+
+const columns = [...new Set(found.map((item) => item.column))];
+// ["Code", "Tracking", "Part"]
+'''
+
+XL_XLSX = r'''// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+import * as XLSX from "xlsx";
+
+function toText(value, column, rowNumber) {
+  if (value === null || value === undefined || typeof value === "string") return value;
+  if (typeof value === "bigint" || Number.isSafeInteger(value)) return String(value);
+  if (Number.isFinite(value) && !Number.isInteger(value)) return String(value);
+  // Dates and booleans have no single right text, and an integer above
+  // Number.MAX_SAFE_INTEGER may already have lost digits.
+  throw new TypeError(`${column}, row ${rowNumber}: pass this value as a string`);
+}
+
+// rows: arrays of cells, header row first. textColumns: header names whose
+// values must stay exactly as written, such as codes and IDs.
+function toXlsx(rows, textColumns) {
+  const header = rows[0] ?? [];
+  const indexes = textColumns.map((name) => {
+    const index = header.indexOf(name);
+    if (index === -1) throw new Error("No column named " + name);
+    if (index !== header.lastIndexOf(name)) throw new Error("More than one column named " + name);
+    return index;
+  });
+  const prepared = rows.map((row, r) =>
+    r === 0 ? row : row.map((value, c) => (indexes.includes(c) ? toText(value, header[c], r + 1) : value)),
+  );
+  const sheet = XLSX.utils.aoa_to_sheet(prepared); // strings become text cells
+  for (const c of indexes) {
+    for (let r = 1; r < rows.length; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      // "@" is Excel's Text format: a value typed here later stays text too.
+      if (cell) cell.z = "@";
+    }
+  }
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, "Export");
+  return workbook;
+}
+
+// Browser: this starts a download.
+XLSX.writeFile(toXlsx(rows, ["Code", "Tracking", "Part"]), "export.xlsx");
+'''
+
+XL_XLSX_NODE = r'''import { writeFileSync } from "node:fs";
+
+const workbook = toXlsx(rows, ["Code", "Tracking", "Part"]);
+writeFileSync("export.xlsx", XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
+'''

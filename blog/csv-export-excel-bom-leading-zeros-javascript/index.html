@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CSV export for Excel: keep accents, leading zeros and long IDs | SheetSift</title>
+<meta name="description" content="Excel can garble accents, drop leading zeros, round long IDs and turn codes into dates in your CSV export. Add a BOM, find risky cells, or export .xlsx.">
+<link rel="canonical" href="https://shoheitaro003.github.io/sheetsift/blog/csv-export-excel-bom-leading-zeros-javascript/">
+<meta property="og:title" content="CSV export for Excel: keep accents, leading zeros and long IDs | SheetSift">
+<meta property="og:description" content="Excel can garble accents, drop leading zeros, round long IDs and turn codes into dates in your CSV export. Add a BOM, find risky cells, or export .xlsx.">
+<meta property="og:url" content="https://shoheitaro003.github.io/sheetsift/blog/csv-export-excel-bom-leading-zeros-javascript/">
+<meta property="og:site_name" content="SheetSift">
+<meta name="twitter:card" content="summary">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="../../blog.css">
+<meta property="og:type" content="article">
+<meta property="article:published_time" content="2026-12-16">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "CSV export for Excel: keep accents, leading zeros and long IDs", "description": "Excel can garble accents, drop leading zeros, round long IDs and turn codes into dates in your CSV export. Add a BOM, find risky cells, or export .xlsx.", "datePublished": "2026-12-16", "dateModified": "2026-12-16", "mainEntityOfPage": "https://shoheitaro003.github.io/sheetsift/blog/csv-export-excel-bom-leading-zeros-javascript/", "publisher": {"@type": "Organization", "name": "SheetSift"}}</script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="logo" href="../../"><svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M1 9h24M9 9v16" stroke="currentColor" stroke-width="2"/><rect x="11" y="12" width="12" height="4" fill="var(--mark)"/></svg> SheetSift</a>
+  <nav class="nav"><a href="../../blog/">Blog</a><a class="btn" href="../../#try">Try the demo</a></nav>
+</div></header>
+<main><div class="wrap">
+<article>
+<h1>CSV export for Excel: keep accents, leading zeros and long IDs</h1>
+<p class="meta"><time datetime="2026-12-16">2026-12-16</time></p>
+<p>Your app exports a CSV file and a user opens it in Excel with a double-click. "Café" shows as "CafÃ©", product code <code>00123</code> shows as <code>123</code>, a 20-digit tracking number ends in zeros, and part <code>SEPT2</code> is now a date. The file itself is fine: Excel changes the values while it opens the file.</p>
+<p>This post gives you three tested pieces of plain JavaScript:</p>
+<ol>
+<li>A download that starts with a byte order mark, which fixes the accents.</li>
+<li><code>findExcelChanges</code>, which lists the cells Excel may change before you export.</li>
+<li><code>toXlsx</code>, which writes an .xlsx file with codes and IDs stored as text. It uses SheetJS (the <code>xlsx</code> package).</li>
+</ol>
+<p><strong>Which export to offer:</strong></p>
+<div class="table">
+<table>
+<thead><tr><th>Your export</th><th>Offer</th></tr></thead>
+<tbody>
+<tr><td>Has codes, IDs, phone numbers or part numbers, and people open it in Excel</td><td>.xlsx with those columns as text (step 3)</td></tr>
+<tr><td>Only names, notes and real numbers, and <code>findExcelChanges</code> reports nothing</td><td>CSV with a byte order mark (step 1)</td></tr>
+<tr><td>Is read by another program</td><td>CSV, unchanged. Add the mark only if that program accepts it.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What we tested:</strong> every code example runs in <a href="https://github.com/shoheitaro003/sheetsift/blob/main/tests/article-examples.cjs">our tests</a> (names starting with <code>xl:</code>) in Node 22 and Chromium. We do not have Excel in those tests. What Excel does is taken from the linked pages, and LibreOffice Calc stands in where we say so; the two programs can differ.</p>
+
+<h2>What Excel changes</h2>
+<p>Microsoft's page <a href="https://support.microsoft.com/en-US/Excel/set-automatic-data-conversions">Set automatic data conversions</a> (updated 2026-10-28) lists four conversions that can happen when Excel opens a .csv file:</p>
+<div class="table">
+<table>
+<thead><tr><th>Microsoft's wording</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td>"Removing leading zeros from numerical text and convert to a number."</td><td><code>00123</code> becomes 123</td></tr>
+<tr><td>"Keep first 15 digits of long numbers and display in scientific notation."</td><td>A 20-digit ID loses its last 5 digits</td></tr>
+<tr><td>"Convert digits surrounding the letter "E" to a number in scientific notation."</td><td>Part <code>12E3</code> becomes 12000</td></tr>
+<tr><td>"Convert continuous letters and numbers to a date."</td><td><code>SEPT2</code> becomes 2-Sep</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <code>SEPT2</code> example is real: a <a href="https://link.springer.com/10.1186/s13059-016-1044-7">2016 paper in Genome Biology</a> reports that Excel turned the gene names SEPT2 and MARCH1 into "2-Sep" and "1-Mar". Digits alone can be enough. Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on numbers and dates</a> (updated 2026-11-19) says "12/2 changes to 2-Dec", and tells you to type an apostrophe before entries such as <code>11-53</code> and <code>1/47</code>.</p>
+<p>Numbers of 12 to 15 digits keep their value but look wrong. A 13-digit barcode appears as something like <code>4.9E+12</code>: Microsoft's <a href="https://support.microsoft.com/en-us/excel/get-started/available-number-formats-in-excel">list of number formats</a> (updated 2026-11-19) says the General format uses scientific notation "for large numbers (12 or more digits)".</p>
+<p>Accents are a separate problem. They break when UTF-8 bytes are read as an older encoding such as Windows-1252:</p>
+<pre><code>// &quot;Café&quot; saved as UTF-8 is the bytes 43 61 66 C3 A9. A program that reads
+// them as Windows-1252, a legacy Western encoding, turns the two bytes
+// of the accented letter into two characters.
+const bytes = new TextEncoder().encode(&quot;Caf\u00e9&quot;);
+new TextDecoder(&quot;windows-1252&quot;).decode(bytes); // &quot;Caf\u00c3\u00a9&quot; (shows as CafÃ©)
+</code></pre>
+
+<h2>Step 1: start the file with a byte order mark</h2>
+<p>The byte order mark (BOM) is the character U+FEFF at the very start of the file, before the first header. Microsoft's page <a href="https://support.microsoft.com/en-us/office/opening-csv-utf-8-files-correctly-in-excel-8a935af5-3416-4edd-ba7e-3dfd2bc4a032">Opening CSV UTF-8 files correctly in Excel</a> (updated 2026-06-25) says: "You can open a CSV file encoded with UTF-8 normally if it was saved with BOM (Byte Order Mark)."</p>
+<p>The code starts from finished CSV text. If you need a CSV writer, use <code>toCsv</code> from <a href="../escape-csv-formula-injection-javascript/">our post on formula injection</a>.</p>
+<pre><code>// The byte order mark (BOM): the character U+FEFF at the very start of the
+// text. In UTF-8 it is written as the three bytes EF BB BF.
+const BOM = &quot;\ufeff&quot;;
+
+// Browser only: save CSV text as a UTF-8 file that starts with a BOM.
+// csv: the text from your CSV writer, without a BOM.
+function downloadCsvForExcel(csv, filename) {
+  // A second BOM would become an invisible character in the first header.
+  if (csv.startsWith(BOM)) throw new Error(&quot;csv already starts with a BOM&quot;);
+  const blob = new Blob([BOM + csv], { type: &quot;text/csv;charset=utf-8&quot; });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement(&quot;a&quot;);
+  link.href = url;
+  link.download = filename;
+  link.click();
+  // Release the blob later, when the browser has had time to read it.
+  setTimeout(() =&gt; URL.revokeObjectURL(url), 10_000);
+}
+</code></pre>
+<p>We ran this download in Chromium only. The <code>charset=utf-8</code> in the Blob type does not add a BOM: without <code>BOM +</code>, the saved file starts with the first header (tested). In Node, add it the same way:</p>
+<pre><code>// Node: writeFileSync writes a string as UTF-8, so the BOM becomes EF BB BF.
+// BOM is the constant above; csv is the text from your CSV writer.
+import { writeFileSync } from &quot;node:fs&quot;;
+
+writeFileSync(&quot;export.csv&quot;, BOM + csv);
+</code></pre>
+<p>The BOM only fixes how letters are read. It does not stop the four conversions above.</p>
+<h3>If your app reads the file back</h3>
+<p>Your own importer now sees the BOM too. In the browser, <code>await file.text()</code> removes it. In Node, <code>readFileSync(path, "utf8")</code> keeps it, so remove it yourself:</p>
+<pre><code>import { readFileSync } from &quot;node:fs&quot;;
+
+// readFileSync(path, &quot;utf8&quot;) keeps the BOM, so the first header would be
+// &quot;\ufeffCode&quot;, which is not equal to &quot;Code&quot;. Remove it before parsing.
+const stripBom = (text) =&gt; (text.startsWith(BOM) ? text.slice(1) : text);
+
+const text = stripBom(readFileSync(&quot;export.csv&quot;, &quot;utf8&quot;));
+</code></pre>
+<p>SheetJS removes the BOM when you pass it the file's bytes. If you pass a string, it keeps the BOM, so use <code>stripBom</code> before <code>XLSX.read(text, { type: "string" })</code>.</p>
+
+<h2>Step 2: find the cells Excel may change</h2>
+<p>A CSV file has no types: the program that opens it decides what is a number or a date. So check the rows before you export them. This is what <code>findExcelChanges</code> returns:</p>
+<pre><code>const rows = [
+  [&quot;Code&quot;, &quot;Tracking&quot;, &quot;Part&quot;, &quot;Shipped&quot;, &quot;Qty&quot;],
+  [&quot;00123&quot;, &quot;12345678901234567890&quot;, &quot;12E3&quot;, &quot;2026-12-16&quot;, 5],
+  [&quot;123&quot;, &quot;0.5&quot;, &quot;SEPT2&quot;, &quot;2026-12-17&quot;, 0],
+];
+const found = findExcelChanges(rows, [&quot;Shipped&quot;]);
+// [
+//   { row: 2, column: &quot;Code&quot;, value: &quot;00123&quot;, changes: [&quot;loses its leading zeros&quot;] },
+//   { row: 2, column: &quot;Tracking&quot;, value: &quot;12345678901234567890&quot;, changes: [&quot;keeps only 15 significant digits&quot;] },
+//   { row: 2, column: &quot;Part&quot;, value: &quot;12E3&quot;, changes: [&quot;becomes a number in scientific notation&quot;] },
+//   { row: 3, column: &quot;Part&quot;, value: &quot;SEPT2&quot;, changes: [&quot;may become a date&quot;] }
+// ]
+
+const columns = [...new Set(found.map((item) =&gt; item.column))];
+// [&quot;Code&quot;, &quot;Tracking&quot;, &quot;Part&quot;]
+</code></pre>
+<p>And this is the code. The rules are independent, so one cell can match several. The limits of 12 and 15 digits come from the Microsoft pages above. There is one rule for each change described above, plus one for a lost plus sign, which we saw in LibreOffice Calc: <code>+819012345678</code> became a number without the <code>+</code>.</p>
+<pre><code>const isNumberText = (text) =&gt; /^[+-]?\d+(\.\d+)?$/.test(text);
+const wholeDigits = (text) =&gt; text.replace(/^[+-]?0*/, &quot;&quot;).split(&quot;.&quot;)[0].length;
+// Zeros at either end only set the size of a number, so they are not significant.
+const significantDigits = (text) =&gt; text.replace(/[+.-]/g, &quot;&quot;).replace(/^0+|0+$/g, &quot;&quot;).length;
+
+const MONTH = &quot;(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?&quot; +
+  &quot;|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?)&quot;;
+const DATE_SHAPES = [
+  new RegExp(`^${MONTH}[ ./-]?\\d{1,4}(,? \\d{4})?$`, &quot;i&quot;), // SEPT2, Mar-2026, Mar 5, 2026
+  new RegExp(`^\\d{1,4}[ ./-]?${MONTH}([ ./-]?\\d{1,4})?$`, &quot;i&quot;), // 2-Dec, 3MAR26
+  /^\d{1,2}[/-](\d{1,2}([/-]\d{1,4})?|\d{4})$/, // 12/2, 11-53, 1-2-3, 12/2026
+  /^\d{4}[/-]\d{1,2}([/-]\d{1,2})?$/, // 2026-12, 2026-12-16
+];
+
+const EXCEL_CHANGES = [
+  { change: &quot;loses its leading zeros&quot;, test: (t) =&gt; /^[+-]?0\d+(\.\d+)?$/.test(t) },
+  { change: &quot;loses its plus sign&quot;, test: (t) =&gt; isNumberText(t) &amp;&amp; t.startsWith(&quot;+&quot;) },
+  { change: &quot;keeps only 15 significant digits&quot;, test: (t) =&gt; isNumberText(t) &amp;&amp; significantDigits(t) &gt; 15 },
+  {
+    change: &quot;is shown in scientific notation&quot;,
+    test: (t) =&gt; isNumberText(t) &amp;&amp; wholeDigits(t) &gt;= 12 &amp;&amp; significantDigits(t) &lt;= 15,
+  },
+  { change: &quot;becomes a number in scientific notation&quot;, test: (t) =&gt; /^[+-]?\d+(\.\d+)?E[+-]?\d+$/i.test(t) },
+  { change: &quot;may become a date&quot;, test: (t) =&gt; DATE_SHAPES.some((shape) =&gt; shape.test(t)) },
+];
+
+// Every way Excel may change this text when it opens the CSV ([] if none).
+function excelChanges(text) {
+  return EXCEL_CHANGES.filter((rule) =&gt; rule.test(text)).map((rule) =&gt; rule.change);
+}
+
+// rows: arrays of cells, header row first (the header is checked too).
+// skipColumns: header names to leave out, such as columns of real dates.
+// Checks strings and whole numbers (number or BigInt), because a CSV holds
+// both as plain digits. Returns one entry per cell Excel may change: row is the
+// row number a spreadsheet shows; column is the header text (undefined
+// for cells to the right of the last header).
+function findExcelChanges(rows, skipColumns = []) {
+  const found = [];
+  rows.forEach((row, r) =&gt; {
+    row.forEach((cell, c) =&gt; {
+      const column = rows[0][c];
+      const checked = typeof cell === &quot;string&quot; || typeof cell === &quot;bigint&quot; || Number.isInteger(cell);
+      if (!checked || skipColumns.includes(column)) return;
+      const value = String(cell);
+      const changes = excelChanges(value);
+      if (changes.length) found.push({ row: r + 1, column, value, changes });
+    });
+  });
+  return found;
+}
+</code></pre>
+<p>The date rule says "may" on purpose. Microsoft does not publish the full list of shapes Excel reads as dates, and it can depend on the user's regional settings. The rule covers every example quoted above and shapes close to them, so it also reports some text that Excel leaves alone, such as <code>JUN32</code>. A false warning costs you little; a changed ID costs your user the data.</p>
+<p>Real dates match the rule as well. Pass those columns in <code>skipColumns</code>, as with <code>Shipped</code> above.</p>
+<p>What each kind of text returns (each row is a test):</p>
+<div class="table">
+<table>
+<thead><tr><th>Cell text</th><th><code>excelChanges</code> returns</th></tr></thead>
+<tbody>
+<tr class="xl" data-text="00123"><td><code>00123</code></td><td>loses its leading zeros</td></tr>
+<tr class="xl" data-text="01234567890123456789"><td><code>01234567890123456789</code></td><td>loses its leading zeros; keeps only 15 significant digits</td></tr>
+<tr class="xl" data-text="1234567890123456"><td><code>1234567890123456</code> (16 digits)</td><td>keeps only 15 significant digits</td></tr>
+<tr class="xl" data-text="4901234567894"><td><code>4901234567894</code> (13 digits)</td><td>is shown in scientific notation</td></tr>
+<tr class="xl" data-text="+819012345678"><td><code>+819012345678</code></td><td>loses its plus sign; is shown in scientific notation</td></tr>
+<tr class="xl" data-text="-007"><td><code>-007</code></td><td>loses its leading zeros</td></tr>
+<tr class="xl" data-text="12E3"><td><code>12E3</code></td><td>becomes a number in scientific notation</td></tr>
+<tr class="xl" data-text="SEPT2"><td><code>SEPT2</code></td><td>may become a date</td></tr>
+<tr class="xl" data-text="3-MAR"><td><code>3-MAR</code></td><td>may become a date</td></tr>
+<tr class="xl" data-text="12/2"><td><code>12/2</code></td><td>may become a date</td></tr>
+<tr class="xl" data-text="11-53"><td><code>11-53</code></td><td>may become a date</td></tr>
+<tr class="xl" data-text="0.5"><td><code>0.5</code></td><td>none</td></tr>
+<tr class="xl" data-text="12345678901"><td><code>12345678901</code> (11 digits)</td><td>none</td></tr>
+<tr class="xl" data-text="E12"><td><code>E12</code></td><td>none</td></tr>
+<tr class="xl" data-text="MARK1"><td><code>MARK1</code></td><td>none</td></tr>
+<tr class="xl" data-text="555-1234"><td><code>555-1234</code></td><td>none</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Step 3: export .xlsx with text cells</h2>
+<p>An .xlsx file stores a type with each cell, so a code saved as text stays text. Microsoft's page <a href="https://support.microsoft.com/en-us/office/keep-leading-zeros-and-large-numbers-1bf7b935-36e1-4985-842f-5dfa51f85fe7">Keeping leading zeros and large numbers</a> (updated 2026-11-26) also says number codes of 16 digits or more must use a text format.</p>
+<p>The install line uses SheetJS's own server because <a href="https://cdn.sheetjs.com/xlsx">its releases since 0.18.6 are distributed there</a> (undated page, read 2026-12-16).</p>
+<pre><code>// npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+import * as XLSX from &quot;xlsx&quot;;
+
+function toText(value, column, rowNumber) {
+  if (value === null || value === undefined || typeof value === &quot;string&quot;) return value;
+  if (typeof value === &quot;bigint&quot; || Number.isSafeInteger(value)) return String(value);
+  if (Number.isFinite(value) &amp;&amp; !Number.isInteger(value)) return String(value);
+  // Dates and booleans have no single right text, and an integer above
+  // Number.MAX_SAFE_INTEGER may already have lost digits.
+  throw new TypeError(`${column}, row ${rowNumber}: pass this value as a string`);
+}
+
+// rows: arrays of cells, header row first. textColumns: header names whose
+// values must stay exactly as written, such as codes and IDs.
+function toXlsx(rows, textColumns) {
+  const header = rows[0] ?? [];
+  const indexes = textColumns.map((name) =&gt; {
+    const index = header.indexOf(name);
+    if (index === -1) throw new Error(&quot;No column named &quot; + name);
+    if (index !== header.lastIndexOf(name)) throw new Error(&quot;More than one column named &quot; + name);
+    return index;
+  });
+  const prepared = rows.map((row, r) =&gt;
+    r === 0 ? row : row.map((value, c) =&gt; (indexes.includes(c) ? toText(value, header[c], r + 1) : value)),
+  );
+  const sheet = XLSX.utils.aoa_to_sheet(prepared); // strings become text cells
+  for (const c of indexes) {
+    for (let r = 1; r &lt; rows.length; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      // &quot;@&quot; is Excel&#x27;s Text format: a value typed here later stays text too.
+      if (cell) cell.z = &quot;@&quot;;
+    }
+  }
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, &quot;Export&quot;);
+  return workbook;
+}
+
+// Browser: this starts a download.
+XLSX.writeFile(toXlsx(rows, [&quot;Code&quot;, &quot;Tracking&quot;, &quot;Part&quot;]), &quot;export.xlsx&quot;);
+</code></pre>
+<p>In Node, write the bytes yourself:</p>
+<pre><code>import { writeFileSync } from &quot;node:fs&quot;;
+
+const workbook = toXlsx(rows, [&quot;Code&quot;, &quot;Tracking&quot;, &quot;Part&quot;]);
+writeFileSync(&quot;export.xlsx&quot;, XLSX.write(workbook, { type: &quot;buffer&quot;, bookType: &quot;xlsx&quot; }));
+</code></pre>
+<p>Choose the columns by what they mean, not only by what <code>findExcelChanges</code> reports today. A code column can hold <code>123</code> in this export and <code>00123</code> in the next. Use the <code>columns</code> list from step 2 to catch the ones you forgot.</p>
+<p>The function stops with an error when a column name is missing or appears twice. It also stops when a text column holds a date, a boolean, <code>NaN</code> or an integer too large for a JavaScript number. Load long IDs from your database as strings (or BigInt): once a 20-digit ID has been a JavaScript number, its last digits are gone.</p>
+<p>Columns you do not list keep their JavaScript type: numbers stay numbers, and a date string such as <code>2026-12-16</code> arrives as text, not as a date. Our post on <a href="../read-excel-dates-javascript-sheetjs/">Excel dates in SheetJS</a> covers the time zone problems to know about before you switch to real date cells.</p>
+<p>We wrote this file, read it back with SheetJS, and opened it in LibreOffice Calc: <code>00123</code>, the 20-digit ID, <code>12E3</code> and <code>SEPT2</code> all came back as the same text. In the CSV version, Calc changed the first three. It kept <code>SEPT2</code>, which is one place where it differs from what the paper reports for Excel.</p>
+
+<h2>Other fixes you may see suggested</h2>
+<div class="table">
+<table>
+<thead><tr><th>Fix</th><th>Why we don't use it</th></tr></thead>
+<tbody>
+<tr><td>Write <code>="00123"</code> in the CSV</td><td>It is a formula. If you <a href="../escape-csv-formula-injection-javascript/">escape formulas in exports</a>, as you should for user-entered text, it becomes the visible text <code>'="00123"</code> (tested).</td></tr>
+<tr><td>Put an apostrophe or a tab before the code</td><td>LibreOffice Calc keeps it as part of the value (tested), and so does any program that reads the CSV.</td></tr>
+<tr><td>Turn the conversions off in Excel (File &gt; Options &gt; Data on Windows)</td><td>It works for one person's Excel, not for everyone who gets your file. Microsoft lists it for Microsoft 365 and Excel 2024 only.</td></tr>
+<tr><td>Import with Data &gt; From Text/CSV and set the columns to Text</td><td>Good when you must send CSV. Each user has to do it for each file; Microsoft's leading zeros page, linked in step 3, has the steps.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Limits</h2>
+<ul>
+<li><strong>Check one file yourself.</strong> Our tests have no Excel, so open one export in the version your users have before you ship.</li>
+<li><strong>An empty result is not a guarantee.</strong> <code>findExcelChanges</code> does not report text with spaces around it, currency signs, thousands separators (<code>1,234</code>), percentages (<code>5%</code>), <code>TRUE</code>, times (<code>12:30</code>), timestamps, or dates written with dots (<code>1.2.2026</code>). Neither does it report <code>1.10</code>, which Calc turns into the number 1.1 (tested), so list version numbers as text columns.</li>
+<li><strong>Everything in one column?</strong> Microsoft's <a href="https://support.microsoft.com/en-us/excel/get-started/import-or-export-text-txt-or-csv-files">import and export page</a> (updated 2026-11-19) describes a Windows "List separator" setting for .csv files. If a user's setting is a semicolon, a comma file may not split into columns. An .xlsx file has no separator.</li>
+<li><strong>Formulas.</strong> Text that starts with <code>=</code> needs its own handling in CSV; see <a href="../escape-csv-formula-injection-javascript/">Prevent CSV formula injection when exporting</a>. The CSV writer there works with the BOM from step 1.</li>
+</ul>
+<div class="cta">
+<h2>Try it on your own file</h2>
+<p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not export files.</p>
+<p><a class="btn" href="../../#try">Open the demo</a></p>
+</div>
+<p class="disclosure">We build SheetSift. The export functions shown here are not part of SheetSift; you are free to use them in your own code.</p>
+
+</article>
+</div></main>
+<footer><div class="wrap"><span>SheetSift · a drop-in importer for messy Excel and CSV files</span><a href="../../#waitlist">Join the waitlist</a></div>
+<div class="wrap"><small>Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>, which does not track you across sites.</small></div></footer>
+<script>
+// Page view counter (GoatCounter). Only on the public site, so local runs and tests are never counted.
+if (location.hostname === "shoheitaro003.github.io") {
+  var gc = document.createElement("script");
+  gc.async = true; gc.src = "https://gc.zgo.at/count.js";
+  gc.setAttribute("data-goatcounter", "https://sheetsift.goatcounter.com/count");
+  document.body.appendChild(gc);
+}
+</script>
+</body>
+</html>
