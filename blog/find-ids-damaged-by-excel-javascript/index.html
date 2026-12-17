@@ -31,7 +31,7 @@
 <p>A customer opens a CSV in Excel, changes one price, saves it and uploads it to your app. Now barcode <code>4901234567894</code> is <code>4.90123E+12</code>, product <code>00123</code> is <code>123</code>, and part <code>SEPT2</code> is <code>2-Sep</code>. If your importer accepts these values, it creates products that do not exist.</p>
 <p>This post gives you two tested functions:</p>
 <ul>
-<li><code>readIdColumn</code> reads the ID column of an .xlsx or .csv file without causing more damage. It uses SheetJS (the <code>xlsx</code> package).</li>
+<li><code>readIdColumn</code> reads the ID column of an .xlsx or .csv file without causing more damage. It uses SheetJS; we tested version 0.20.3, installed with <code>npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz</code>.</li>
 <li><code>findDamagedIds</code> reports the damaged cells. It also lists which of your stored IDs each cell may have been. It has no dependencies.</li>
 </ul>
 <p><strong>Can you get the ID back?</strong></p>
@@ -69,13 +69,14 @@ XLSX.utils.sheet_to_json(asText.Sheets.Sheet1, { header: 1 });
 // [[&quot;Code&quot;], [&quot;4.90123E+12&quot;], [&quot;00123&quot;]]
 </code></pre>
 <p>The first result is dangerous: <code>4901230000000</code> looks like a normal 13-digit barcode, so no later check can tell that it is wrong. With <code>raw: true</code> the damaged text stays visible. If you use another CSV parser, turn off its number conversion too.</p>
-<p>An .xlsx file needs the opposite care. Each cell has a stored value (<code>cell.v</code>) and a displayed text (<code>cell.w</code>), and for a 13-digit number only the stored value is complete. This function picks the right one for each cell:</p>
+<p>An .xlsx file needs the opposite care. Each cell has a stored value (<code>cell.v</code>) and a displayed text (<code>cell.w</code>), and for a 13-digit number only the stored value is complete. This function uses the stored value, with three exceptions:</p>
 <pre><code>import * as XLSX from &quot;xlsx&quot;;
 
 // The text to check for one cell.
 function idText(cell) {
   // A date as displayed, such as &quot;2-Sep&quot;. SheetJS gives no text for some formats.
   if (cell.t === &quot;d&quot;) return cell.w ?? &quot;(date)&quot;;
+  if (cell.t === &quot;e&quot;) return cell.w ?? &quot;#ERROR&quot;; // #N/A, whose stored value is 42
   if (cell.t !== &quot;n&quot;) return String(cell.v).trim();
   // A format such as 00000 displays the number 123 as &quot;00123&quot;. Keep those zeros.
   if (/^0\d+$/.test(cell.w) &amp;&amp; Number(cell.w) === cell.v) return cell.w;
@@ -105,10 +106,11 @@ function readIdColumn(data, header, headerRow = 1) {
   return cells;
 }
 </code></pre>
-<p>Two cases need the displayed text instead:</p>
+<p>The exceptions use the displayed text:</p>
 <ul>
 <li><strong>Number formats that add zeros.</strong> A cell that shows <code>00123</code> may store the number 123 with the format <code>00000</code>.</li>
 <li><strong>Dates.</strong> A date is stored as a day count. Without <code>cellDates: true</code>, <code>2-Sep</code> in 2026 arrives as <code>46267</code>, which looks like an ordinary five-digit ID.</li>
+<li><strong>Formula errors.</strong> A failed lookup shows <code>#N/A</code>, but its stored value is the error number 42. The text <code>#N/A</code> is not an ID either; our post on <a href="../find-placeholder-values-csv-excel-javascript/">placeholder values</a> shows how to reject it.</li>
 </ul>
 <p>For a .csv file, the function expects UTF-8. If headers with accents are not found, see <a href="../decode-shift-jis-windows-1252-utf-16-csv-javascript/">our post on CSV encodings</a>. If the header is not in row 1, pass its row number; <a href="../detect-header-row-spreadsheet-javascript/">our post on header rows</a> shows how to find it.</p>
 
@@ -132,12 +134,13 @@ findDamagedIds(cells, { knownIds });
 // ]
 </code></pre>
 <p>Row 3 is missing from the result because <code>4512345678906</code> is undamaged. And this is the code:</p>
-<pre><code>const SCIENTIFIC = /^\d(?:\.(\d{1,20}))?E\+\d{2,3}$/i; // 4.90123E+12
+<pre><code>const SCIENTIFIC = /^\d(?:[.,](\d{1,20}))?E\+\d{2,3}$/i; // 4.90123E+12 or 4,90123E+12
 const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the 15th
 const MONTH = &quot;(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)&quot;;
 const DATE_TEXT = new RegExp(
-  `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{4}-\\d{2}-\\d{2})$`, &quot;i&quot;,
-); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 2026-09-02
+  `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}` +
+  &quot;|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$&quot;, &quot;i&quot;,
+); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 2026-09-02, 2026/9/2
 
 // The number Excel makes of an ID: no leading zeros, and zeros after the
 // 15th digit. Returns null for IDs that Excel does not read as a number.
@@ -154,6 +157,7 @@ function asExcelNumber(id) {
 //   length: the number of digits, if every ID has the same number of them.
 //   knownIds: the IDs you already store, as strings.
 // Returns the suspicious cells. candidates: the IDs each one may have been.
+// With knownIds, only stored IDs are suggested.
 function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   const known = new Set(knownIds);
   const idsByNumber = new Map();
@@ -163,19 +167,24 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   }
 
   // Known IDs that would look like this text after Excel converted them.
+  const cache = new Map(); // scientific notation compares every ID: do it once per text
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
     if (!scientific) return idsByNumber.get(asExcelNumber(text)) ?? [];
-    const decimals = (scientific[1] ?? &quot;&quot;).length;
-    const shown = Number(text).toExponential(decimals);
-    return [...idsByNumber]
-      .filter(([number]) =&gt; number.toExponential(decimals) === shown)
-      .flatMap(([, ids]) =&gt; ids);
+    if (!cache.has(text)) {
+      const decimals = (scientific[1] ?? &quot;&quot;).length;
+      const shown = Number(text.replace(&quot;,&quot;, &quot;.&quot;)).toExponential(decimals);
+      const matches = [...idsByNumber].filter(([number]) =&gt; number.toExponential(decimals) === shown);
+      cache.set(text, matches.flatMap(([, ids]) =&gt; ids));
+    }
+    return cache.get(text);
   }
 
   const found = [];
   for (const { row, text, isDate = false } of cells) {
     const onlyDigits = /^\d+$/.test(text);
+    // False for &quot;00123&quot; or 17 digits without zeros at the end: Excel would have changed them.
+    const mayBeConverted = onlyDigits &amp;&amp; String(asExcelNumber(text)) === text;
     let problem = null;
     let candidates = [];
     if (isDate || DATE_TEXT.test(text)) {
@@ -185,7 +194,8 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       if (SCIENTIFIC.test(text)) problem = &quot;scientific notation&quot;;
       else if (ENDS_IN_ZEROS.test(text)) problem = &quot;zeros after digit 15&quot;;
       else if (onlyDigits &amp;&amp; text.length &lt; length) problem = &quot;too short&quot;;
-      else if (onlyDigits &amp;&amp; candidates.some((id) =&gt; id.length &gt; text.length)) problem = &quot;too short&quot;;
+      else if (mayBeConverted &amp;&amp; candidates.some((id) =&gt; id.length &gt; text.length)) problem = &quot;too short&quot;;
+      else if (mayBeConverted &amp;&amp; candidates.some((id) =&gt; id !== text)) problem = &quot;code read as a number&quot;; // 123E5
     }
     // Not damaged: the text is an ID you store and fits no other one.
     if (known.has(text) &amp;&amp; candidates.every((id) =&gt; id === text)) continue;
@@ -196,8 +206,14 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   return found;
 }
 </code></pre>
-<p><code>asExcelNumber</code> follows Microsoft's description: "any numbers past the 15th digit are rounded down to zero" (<a href="https://support.microsoft.com/en-us/Excel/keeping-leading-zeros-and-large-numbers">leading zeros and large numbers</a>, updated 2026-11-26). For scientific notation, <code>toExponential</code> rounds each stored ID to as many decimals as the cell shows, so <code>4.90123E+12</code> and <code>4.9E+12</code> are both compared fairly.</p>
-<p>If you store no IDs yet but they all have the same length, pass <code>length</code>:</p>
+<p><code>asExcelNumber</code> follows Microsoft's description: "any numbers past the 15th digit are rounded down to zero" (<a href="https://support.microsoft.com/en-us/Excel/keeping-leading-zeros-and-large-numbers">leading zeros and large numbers</a>, updated 2026-11-26). For scientific notation, <code>toExponential</code> rounds each stored ID to as many decimals as the cell shows, so <code>4.90123E+12</code> and <code>4.9E+12</code> both find it. A decimal comma (<code>4,90123E+12</code>) works too, because spreadsheets in some regions use one.</p>
+<p>Three rules are worth knowing:</p>
+<ul>
+<li>A cell that equals a stored ID is not reported, unless it also fits another one. If you store both <code>123</code> and <code>00123</code>, every <code>123</code> is reported, because it may be either.</li>
+<li>In an .xlsx file, <code>123E5</code> arrives as <code>12300000</code>. It is reported as "code read as a number" if you store <code>123E5</code>.</li>
+<li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list.</li>
+</ul>
+<p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back:</p>
 <pre><code>const zipCells = [{ row: 2, text: &quot;501&quot; }, { row: 3, text: &quot;10001&quot; }];
 findDamagedIds(zipCells, { length: 5 });
 // [{ row: 2, text: &quot;501&quot;, problem: &quot;too short&quot;, candidates: [&quot;00501&quot;] }]
@@ -238,9 +254,10 @@ findDamagedIds(zipCells, { length: 5 });
 
 <h2>Limits</h2>
 <ul>
-<li><strong>Dates have no candidates.</strong> <code>2-Sep</code> may have been <code>SEPT2</code>, and Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> becomes <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
+<li><strong>Dates have no candidates.</strong> <code>2-Sep</code> may have been <code>SEPT2</code>, and Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> becomes <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in the comment below <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
 <li><strong>Shortened new IDs.</strong> Without a fixed length, an ID that lost its zeros is found only if you already store the original.</li>
-<li><strong>Not covered:</strong> decimals (<code>1.10</code> that became <code>1.1</code>), negative numbers, plus signs, and digits with separators (<code>1,234</code>).</li>
+<li><strong>Formats that add other characters.</strong> If an .xlsx cell stores 1234567 and displays <code>001-23-4567</code>, you get <code>1234567</code>.</li>
+<li><strong>Not covered:</strong> decimals (<code>1.10</code> that became <code>1.1</code>), negative numbers, plus signs, digits with separators (<code>1,234</code>), and CSV cells written as formulas (<code>="00123"</code>).</li>
 <li><strong>Other programs differ.</strong> In our test, LibreOffice Calc rounded instead of cutting: <code>12345678901234567890</code> became <code>12345678901234600000</code>. The cell is still reported, but without its candidate.</li>
 </ul>
 <p>If the file started as an export from your own app, you can prevent most of this: see <a href="../csv-export-excel-bom-leading-zeros-javascript/">CSV export for Excel</a>.</p>

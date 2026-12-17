@@ -2566,6 +2566,7 @@ DI_READ = r'''import * as XLSX from "xlsx";
 function idText(cell) {
   // A date as displayed, such as "2-Sep". SheetJS gives no text for some formats.
   if (cell.t === "d") return cell.w ?? "(date)";
+  if (cell.t === "e") return cell.w ?? "#ERROR"; // #N/A, whose stored value is 42
   if (cell.t !== "n") return String(cell.v).trim();
   // A format such as 00000 displays the number 123 as "00123". Keep those zeros.
   if (/^0\d+$/.test(cell.w) && Number(cell.w) === cell.v) return cell.w;
@@ -2596,12 +2597,13 @@ function readIdColumn(data, header, headerRow = 1) {
 }
 '''
 
-DI_FIND = r'''const SCIENTIFIC = /^\d(?:\.(\d{1,20}))?E\+\d{2,3}$/i; // 4.90123E+12
+DI_FIND = r'''const SCIENTIFIC = /^\d(?:[.,](\d{1,20}))?E\+\d{2,3}$/i; // 4.90123E+12 or 4,90123E+12
 const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the 15th
 const MONTH = "(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 const DATE_TEXT = new RegExp(
-  `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{4}-\\d{2}-\\d{2})$`, "i",
-); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 2026-09-02
+  `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}` +
+  "|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$", "i",
+); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 2026-09-02, 2026/9/2
 
 // The number Excel makes of an ID: no leading zeros, and zeros after the
 // 15th digit. Returns null for IDs that Excel does not read as a number.
@@ -2618,6 +2620,7 @@ function asExcelNumber(id) {
 //   length: the number of digits, if every ID has the same number of them.
 //   knownIds: the IDs you already store, as strings.
 // Returns the suspicious cells. candidates: the IDs each one may have been.
+// With knownIds, only stored IDs are suggested.
 function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   const known = new Set(knownIds);
   const idsByNumber = new Map();
@@ -2627,19 +2630,24 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   }
 
   // Known IDs that would look like this text after Excel converted them.
+  const cache = new Map(); // scientific notation compares every ID: do it once per text
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
     if (!scientific) return idsByNumber.get(asExcelNumber(text)) ?? [];
-    const decimals = (scientific[1] ?? "").length;
-    const shown = Number(text).toExponential(decimals);
-    return [...idsByNumber]
-      .filter(([number]) => number.toExponential(decimals) === shown)
-      .flatMap(([, ids]) => ids);
+    if (!cache.has(text)) {
+      const decimals = (scientific[1] ?? "").length;
+      const shown = Number(text.replace(",", ".")).toExponential(decimals);
+      const matches = [...idsByNumber].filter(([number]) => number.toExponential(decimals) === shown);
+      cache.set(text, matches.flatMap(([, ids]) => ids));
+    }
+    return cache.get(text);
   }
 
   const found = [];
   for (const { row, text, isDate = false } of cells) {
     const onlyDigits = /^\d+$/.test(text);
+    // False for "00123" or 17 digits without zeros at the end: Excel would have changed them.
+    const mayBeConverted = onlyDigits && String(asExcelNumber(text)) === text;
     let problem = null;
     let candidates = [];
     if (isDate || DATE_TEXT.test(text)) {
@@ -2649,7 +2657,8 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       if (SCIENTIFIC.test(text)) problem = "scientific notation";
       else if (ENDS_IN_ZEROS.test(text)) problem = "zeros after digit 15";
       else if (onlyDigits && text.length < length) problem = "too short";
-      else if (onlyDigits && candidates.some((id) => id.length > text.length)) problem = "too short";
+      else if (mayBeConverted && candidates.some((id) => id.length > text.length)) problem = "too short";
+      else if (mayBeConverted && candidates.some((id) => id !== text)) problem = "code read as a number"; // 123E5
     }
     // Not damaged: the text is an ID you store and fits no other one.
     if (known.has(text) && candidates.every((id) => id === text)) continue;

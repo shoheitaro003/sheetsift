@@ -3218,6 +3218,36 @@ ok("di: a stored ID that fits nothing else is not reported", () => {
   assert.strictEqual(one("00123", { knownIds: ["123", "00123"] }), undefined);
   assert.deepStrictEqual(one("1234567890123450", { knownIds: ["1234567890123450", "1234567890123456"] }).candidates, ["1234567890123450", "1234567890123456"]);
 });
+ok("di: an E code stored as a number in .xlsx is found", () => {
+  const cells = readIdColumn(diBook([["Code"], [12300000], [12300001]]), "Code");
+  assert.deepStrictEqual(findDamagedIds(cells, { knownIds: ["123E5", "12300001"] }), [{ row: 2, text: "12300000", problem: "code read as a number", candidates: ["123E5"] }]);
+  // Text that Excel would have changed was not converted, so it is left alone.
+  assert.strictEqual(one("00123", { knownIds: ["123"] }), undefined);
+  assert.strictEqual(one("12345678901234567", { knownIds: ["12345678901234599"] }), undefined);
+  assert.strictEqual(one("12300000", { knownIds: ["55"] }), undefined);
+});
+ok("di: error cells keep their text", () => {
+  const ws = diX.utils.aoa_to_sheet([["Code"], ["x"]]);
+  ws.A2 = { t: "e", v: 42, w: "#N/A" };
+  const buf = diX.write({ SheetNames: ["S"], Sheets: { S: ws } }, { type: "buffer", bookType: "xlsx" });
+  const cells = readIdColumn(buf, "Code");
+  assert.deepStrictEqual(cells, [{ row: 2, text: "#N/A", isDate: false }]);
+  assert.deepStrictEqual(findDamagedIds(cells, { length: 5 }), []);
+});
+ok("di: decimal comma and more date shapes", () => {
+  assert.deepStrictEqual(one("4,90123E+12", { knownIds: ["4901234567894"] }), { row: 2, text: "4,90123E+12", problem: "scientific notation", candidates: ["4901234567894"] });
+  const cells = readIdColumn(new TextEncoder().encode("Code;Qty\n4,90123E+12;1\n00123;2\n"), "Code");
+  assert.deepStrictEqual(cells.map((c) => c.text), ["4,90123E+12", "00123"]);
+  for (const t of ["02.09.2026", "2026/9/2", "2026-09-02", "Sep-26", "2-Sep-26", "9/2/26"]) assert.strictEqual(one(t).problem, "date", t);
+  for (const t of ["1.2.3", "1.10.20"]) assert.strictEqual(one(t), undefined, t);
+});
+ok("di: 10,000 damaged cells against 50,000 stored IDs stay fast", () => {
+  const knownIds = Array.from({ length: 50000 }, (_, i) => String(4901200000000 + i * 1000));
+  const cells = Array.from({ length: 10000 }, (_, i) => ({ row: i + 2, text: "4.9012" + (i % 5) + "E+12" }));
+  const start = Date.now();
+  assert.strictEqual(findDamagedIds(cells, { knownIds }).length, 10000);
+  assert(Date.now() - start < 5000);
+});
 ok("di: candidates from stored IDs", () => {
   assert.deepStrictEqual(one("123", { knownIds: ["0123", "00123", "1234"] }).candidates, ["0123", "00123"]);
   assert.deepStrictEqual(one("501", { length: 5, knownIds: ["00502"] }), { row: 2, text: "501", problem: "too short", candidates: [] });
