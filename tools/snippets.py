@@ -2605,8 +2605,8 @@ const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the
 const MONTH = "(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 const DATE_TEXT = new RegExp(
   `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}` +
-  "|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$", "i",
-); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 2026-09-02, 2026/9/2
+  "|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{1,2}-\\d{1,2}-\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$", "i",
+); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 02-09-2026, 2026-09-02, 2026/9/2
 
 // The number Excel makes of an ID: no leading zeros, and zeros after the
 // 15th digit. Returns null for IDs that Excel does not read as a number.
@@ -2629,7 +2629,9 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   const idsByNumber = new Map();
   for (const id of known) {
     const number = asExcelNumber(id);
-    if (number !== null) idsByNumber.set(number, [...(idsByNumber.get(number) ?? []), id]);
+    if (number === null) continue;
+    if (!idsByNumber.has(number)) idsByNumber.set(number, []);
+    idsByNumber.get(number).push(id);
   }
 
   // Known IDs by how they look in scientific notation, one index per number of decimals.
@@ -2639,7 +2641,8 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       const index = new Map();
       for (const [idNumber, ids] of idsByNumber) {
         const shown = idNumber.toExponential(decimals);
-        index.set(shown, [...(index.get(shown) ?? []), ...ids]);
+        if (!index.has(shown)) index.set(shown, []);
+        for (const id of ids) index.get(shown).push(id);
       }
       indexes.set(decimals, index);
     }

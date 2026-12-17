@@ -142,8 +142,8 @@ const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the
 const MONTH = &quot;(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)&quot;;
 const DATE_TEXT = new RegExp(
   `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}` +
-  &quot;|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$&quot;, &quot;i&quot;,
-); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 2026-09-02, 2026/9/2
+  &quot;|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{1,2}-\\d{1,2}-\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$&quot;, &quot;i&quot;,
+); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 02-09-2026, 2026-09-02, 2026/9/2
 
 // The number Excel makes of an ID: no leading zeros, and zeros after the
 // 15th digit. Returns null for IDs that Excel does not read as a number.
@@ -166,7 +166,9 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   const idsByNumber = new Map();
   for (const id of known) {
     const number = asExcelNumber(id);
-    if (number !== null) idsByNumber.set(number, [...(idsByNumber.get(number) ?? []), id]);
+    if (number === null) continue;
+    if (!idsByNumber.has(number)) idsByNumber.set(number, []);
+    idsByNumber.get(number).push(id);
   }
 
   // Known IDs by how they look in scientific notation, one index per number of decimals.
@@ -176,7 +178,8 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       const index = new Map();
       for (const [idNumber, ids] of idsByNumber) {
         const shown = idNumber.toExponential(decimals);
-        index.set(shown, [...(index.get(shown) ?? []), ...ids]);
+        if (!index.has(shown)) index.set(shown, []);
+        for (const id of ids) index.get(shown).push(id);
       }
       indexes.set(decimals, index);
     }
@@ -226,7 +229,7 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
 <li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6".</li>
 <li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list.</li>
 </ul>
-<p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back:</p>
+<p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back. It is a guess to confirm, because a mistyped ID can be too short as well:</p>
 <pre><code>const zipCells = [{ row: 2, text: &quot;501&quot; }, { row: 3, text: &quot;10001&quot; }];
 findDamagedIds(zipCells, { length: 5 });
 // [{ row: 2, text: &quot;501&quot;, problem: &quot;too short&quot;, candidates: [&quot;00501&quot;] }]
@@ -259,7 +262,7 @@ findDamagedIds(zipCells, { length: 5 });
 <tbody>
 <tr><td>Not reported</td><td>Look it up as usual. It has no sign of damage, but it can still be unknown or wrong.</td></tr>
 <tr><td>One candidate</td><td>Suggest it and let the user confirm. Show another column, such as the product name, next to it.</td></tr>
-<tr><td>Several candidates</td><td>Let the user choose. Do not take the first.</td></tr>
+<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. Barcodes of one company often share their first digits, so the list can hold most of your catalog. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
 <tr><td>No candidate</td><td>Stop the row. Ask for the original file, or for the ID itself.</td></tr>
 </tbody>
 </table>

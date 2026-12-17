@@ -3251,7 +3251,7 @@ ok("di: decimal comma and more date shapes", () => {
   assert.deepStrictEqual(one("4,90123E+12", { knownIds: ["4901234567894"] }), { row: 2, text: "4,90123E+12", problem: "scientific notation", candidates: ["4901234567894"] });
   const cells = readIdColumn(new TextEncoder().encode("Code;Qty\n4,90123E+12;1\n00123;2\n"), "Code");
   assert.deepStrictEqual(cells.map((c) => c.text), ["4,90123E+12", "00123"]);
-  for (const t of ["02.09.2026", "2026/9/2", "2026-09-02", "Sep-26", "2-Sep-26", "9/2/26"]) assert.strictEqual(one(t).problem, "date", t);
+  for (const t of ["02.09.2026", "02-09-2026", "2026/9/2", "2026-09-02", "Sep-26", "2-Sep-26", "9/2/26"]) assert.strictEqual(one(t).problem, "date", t);
   for (const t of ["1.2.3", "1.10.20"]) assert.strictEqual(one(t), undefined, t);
 });
 ok("di: 10,000 damaged cells against 50,000 stored IDs stay fast", () => {
@@ -3260,6 +3260,12 @@ ok("di: 10,000 damaged cells against 50,000 stored IDs stay fast", () => {
   const start = Date.now();
   assert.strictEqual(findDamagedIds(cells, { knownIds }).length, 10000);
   assert(Date.now() - start < 5000);
+});
+ok("di: 100,000 stored IDs with the same first six digits stay fast", () => {
+  const knownIds = Array.from({ length: 100000 }, (_, i) => String(4901230000000 + i));
+  const start = Date.now();
+  assert.strictEqual(one("4.90123E+12", { knownIds }).candidates.length, 100000);
+  assert(Date.now() - start < 3000, String(Date.now() - start));
 });
 ok("di: candidates from stored IDs", () => {
   assert.deepStrictEqual(one("123", { knownIds: ["0123", "00123", "1234"] }).candidates, ["0123", "00123"]);

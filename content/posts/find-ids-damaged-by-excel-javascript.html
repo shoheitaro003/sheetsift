@@ -55,7 +55,7 @@ date: 2026-12-17
 <li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6".</li>
 <li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list.</li>
 </ul>
-<p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back:</p>
+<p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back. It is a guess to confirm, because a mistyped ID can be too short as well:</p>
 {{code:DI_LENGTH}}
 <p>With neither option, the function can only judge the shape of the text. Each row here is a test:</p>
 <div class="table">
@@ -85,7 +85,7 @@ date: 2026-12-17
 <tbody>
 <tr><td>Not reported</td><td>Look it up as usual. It has no sign of damage, but it can still be unknown or wrong.</td></tr>
 <tr><td>One candidate</td><td>Suggest it and let the user confirm. Show another column, such as the product name, next to it.</td></tr>
-<tr><td>Several candidates</td><td>Let the user choose. Do not take the first.</td></tr>
+<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. Barcodes of one company often share their first digits, so the list can hold most of your catalog. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
 <tr><td>No candidate</td><td>Stop the row. Ask for the original file, or for the ID itself.</td></tr>
 </tbody>
 </table>
