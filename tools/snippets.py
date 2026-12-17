@@ -2576,8 +2576,9 @@ function idText(cell) {
 // data: an ArrayBuffer or Uint8Array with an .xlsx or .csv file.
 // Reads one column of the first sheet. headerRow: the row number Excel shows.
 function readIdColumn(data, header, headerRow = 1) {
-  // raw: keep CSV cells as text. cellDates: mark date cells in .xlsx as "d".
-  const workbook = XLSX.read(data, { raw: true, cellDates: true });
+  // raw: keep CSV cells as text. codepage 65001: read CSV as UTF-8.
+  // cellDates: mark date cells in .xlsx as "d".
+  const workbook = XLSX.read(data, { raw: true, codepage: 65001, cellDates: true });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet["!ref"]) throw new Error("The first sheet is empty");
   const { e: end } = XLSX.utils.decode_range(sheet["!ref"]);
@@ -2588,6 +2589,7 @@ function readIdColumn(data, header, headerRow = 1) {
   if (column > end.c) throw new Error("No column named " + header);
 
   const cells = [];
+  // SheetJS counts rows from 0, so headerRow is the first row below the header.
   for (let r = headerRow; r <= end.r; r++) {
     const cell = cellAt(r, column);
     const text = cell && cell.v !== undefined ? idText(cell) : "";
@@ -2597,7 +2599,8 @@ function readIdColumn(data, header, headerRow = 1) {
 }
 '''
 
-DI_FIND = r'''const SCIENTIFIC = /^\d(?:[.,](\d{1,20}))?E\+\d{2,3}$/i; // 4.90123E+12 or 4,90123E+12
+DI_FIND = r'''const SCIENTIFIC = /^\d(?:[.,](\d{1,20}))?E[+-]\d{2,3}$/i; // 4.90123E+12 or 4,90123E+12
+const SIX_THEN_ZEROS = /^[1-9]\d{5}0{6,}$/; // 4901230000000: 4.90123E+12 saved again
 const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the 15th
 const MONTH = "(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 const DATE_TEXT = new RegExp(
@@ -2622,25 +2625,33 @@ function asExcelNumber(id) {
 // Returns the suspicious cells. candidates: the IDs each one may have been.
 // With knownIds, only stored IDs are suggested.
 function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
-  const known = new Set(knownIds);
+  const known = new Set(knownIds.map(String));
   const idsByNumber = new Map();
   for (const id of known) {
     const number = asExcelNumber(id);
     if (number !== null) idsByNumber.set(number, [...(idsByNumber.get(number) ?? []), id]);
   }
 
+  // Known IDs by how they look in scientific notation, one index per number of decimals.
+  const indexes = new Map();
+  function idsShownAs(number, decimals) {
+    if (!indexes.has(decimals)) {
+      const index = new Map();
+      for (const [idNumber, ids] of idsByNumber) {
+        const shown = idNumber.toExponential(decimals);
+        index.set(shown, [...(index.get(shown) ?? []), ...ids]);
+      }
+      indexes.set(decimals, index);
+    }
+    return indexes.get(decimals).get(number.toExponential(decimals)) ?? [];
+  }
+
   // Known IDs that would look like this text after Excel converted them.
-  const cache = new Map(); // scientific notation compares every ID: do it once per text
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
-    if (!scientific) return idsByNumber.get(asExcelNumber(text)) ?? [];
-    if (!cache.has(text)) {
-      const decimals = (scientific[1] ?? "").length;
-      const shown = Number(text.replace(",", ".")).toExponential(decimals);
-      const matches = [...idsByNumber].filter(([number]) => number.toExponential(decimals) === shown);
-      cache.set(text, matches.flatMap(([, ids]) => ids));
-    }
-    return cache.get(text);
+    if (scientific) return idsShownAs(Number(text.replace(",", ".")), (scientific[1] ?? "").length);
+    if (SIX_THEN_ZEROS.test(text)) return idsShownAs(Number(text), 5);
+    return idsByNumber.get(asExcelNumber(text)) ?? [];
   }
 
   const found = [];
@@ -2655,6 +2666,7 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
     } else {
       candidates = matchesFor(text);
       if (SCIENTIFIC.test(text)) problem = "scientific notation";
+      else if (SIX_THEN_ZEROS.test(text)) problem = "zeros after digit 6";
       else if (ENDS_IN_ZEROS.test(text)) problem = "zeros after digit 15";
       else if (onlyDigits && text.length < length) problem = "too short";
       else if (mayBeConverted && candidates.some((id) => id.length > text.length)) problem = "too short";

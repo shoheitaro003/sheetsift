@@ -3168,7 +3168,7 @@ _di_table = []
 for _t, _row in _re.findall(r'<tr class="di" data-text="([^"]*)">(.*?)</tr>', _di_post, _re.S):
     _cells = [_html.unescape(_re.sub(r"<[^>]+>", "", c)).strip() for c in _re.findall(r"<td>(.*?)</td>", _row, _re.S)]
     _di_table.append([_html.unescape(_t), _cells[1]])
-assert len(_di_table) == 10, len(_di_table)
+assert len(_di_table) == 11, len(_di_table)
 DI_TESTS = r"""
 // --- blog/find-ids-damaged-by-excel-javascript ---
 {
@@ -3226,6 +3226,19 @@ ok("di: an E code stored as a number in .xlsx is found", () => {
   assert.strictEqual(one("12345678901234567", { knownIds: ["12345678901234599"] }), undefined);
   assert.strictEqual(one("12300000", { knownIds: ["55"] }), undefined);
 });
+ok("di: damage that was saved again is found", () => {
+  assert.deepStrictEqual(one("4901230000000", { knownIds: ["4901234567894"], length: 13 }), { row: 2, text: "4901230000000", problem: "zeros after digit 6", candidates: ["4901234567894"] });
+  assert.strictEqual(one("4901230000000", { knownIds: ["4901230000000"] }), undefined);
+  assert.deepStrictEqual(one("12345600000000000000", { knownIds: ["12345601234567890123"] }).candidates, ["12345601234567890123"]);
+  for (const t of ["49012300000", "4901231000000", "9999999999999"]) assert.strictEqual(one(t, { knownIds: ["55"] }), undefined, t);
+});
+ok("di: negative exponents and numeric stored IDs", () => {
+  assert.deepStrictEqual(one("1.2E-09", { knownIds: ["12E-10"] }).candidates, ["12E-10"]);
+  assert.deepStrictEqual(one("1.23E+05", { knownIds: [123000, 5] }).candidates, ["123000"]);
+});
+ok("di: a UTF-8 CSV with a non-ASCII header is read, with and without a BOM", () => {
+  for (const bom of ["", "\ufeff"]) assert.deepStrictEqual(readIdColumn(new TextEncoder().encode(bom + "C\u00f3digo,\u30b3\u30fc\u30c9\n1,00123\n"), "\u30b3\u30fc\u30c9"), [{ row: 2, text: "00123", isDate: false }]);
+});
 ok("di: error cells keep their text", () => {
   const ws = diX.utils.aoa_to_sheet([["Code"], ["x"]]);
   ws.A2 = { t: "e", v: 42, w: "#N/A" };
@@ -3243,7 +3256,7 @@ ok("di: decimal comma and more date shapes", () => {
 });
 ok("di: 10,000 damaged cells against 50,000 stored IDs stay fast", () => {
   const knownIds = Array.from({ length: 50000 }, (_, i) => String(4901200000000 + i * 1000));
-  const cells = Array.from({ length: 10000 }, (_, i) => ({ row: i + 2, text: "4.9012" + (i % 5) + "E+12" }));
+  const cells = Array.from({ length: 10000 }, (_, i) => ({ row: i + 2, text: "4.9" + String(i).padStart(5, "0") + "E+12" }));
   const start = Date.now();
   assert.strictEqual(findDamagedIds(cells, { knownIds }).length, 10000);
   assert(Date.now() - start < 5000);
