@@ -3236,9 +3236,28 @@ ok("di: shorter scientific forms list the closest stored IDs first", () => {
   assert.deepStrictEqual(one("4.9E+12", { knownIds: ["4912345678901", "4900000123456"] }).candidates, ["4900000123456", "4912345678901"]);
   assert.deepStrictEqual(one("4.9012E+12", { knownIds: ["4901234567894", "4901200123456", "4902000000001"] }).candidates, ["4901200123456", "4901234567894"]);
   // 4.90E+12 saved again as a number.
-  assert.deepStrictEqual(one("4900000000000", { knownIds: ["4901234567894", "4900000123456", "4912345678901"] }).candidates, ["4900000123456", "4901234567894"]);
+  assert.deepStrictEqual(one("4900000000000", { knownIds: ["4901234567894", "4900000123456", "4912345678901"] }).candidates, ["4900000123456", "4901234567894", "4912345678901"]);
+  // The same damage gives the same candidates, in short form and saved again.
+  const knownIds = ["4901234567894", "4912345678901", "4950000000001"];
+  for (const [short, long] of [["5E+12", "5000000000000"], ["4.9E+12", "4900000000000"], ["4.901E+12", "4901000000000"], ["4.9012E+12", "4901200000000"]]) {
+    assert.deepStrictEqual(one(short, { knownIds }).candidates, one(long, { knownIds }).candidates, short);
+    assert(one(long, { knownIds }).candidates.length > 0, long);
+  }
   // Six digits left: not widened to three.
   assert.deepStrictEqual(one("4901230000000", { knownIds: ["4902234567894"] }).candidates, []);
+});
+ok("di: 5,000 equal short forms against 20,000 stored IDs stay fast", () => {
+  const knownIds = Array.from({ length: 20000 }, (_, i) => String(4901230000000 + i));
+  const start = Date.now();
+  const found = findDamagedIds(Array.from({ length: 5000 }, (_, i) => ({ row: i + 2, text: "4.9E+12" })), { knownIds });
+  assert(found.length === 5000 && found[4999].candidates.length === 20000);
+  assert(Date.now() - start < 2000, String(Date.now() - start));
+});
+ok("di: labels and real round IDs", () => {
+  assert.strictEqual(one("1", { knownIds: ["1E0"] }).problem, "code read as a number");
+  assert.strictEqual(one("1", { knownIds: ["01"] }).problem, "too short");
+  assert.strictEqual(one("100000000000").problem, "zeros after digit 6");
+  assert.strictEqual(one("100000000000", { knownIds: ["100000000000"] }), undefined);
 });
 ok("di: month codes are matched to dates", () => {
   const knownIds = ["SEPT2", "Sep-02", "MARCH1", "MAR-1", "MARK1", "DEC32", "JUN0", "SEP2X", "12/2", "SEPTEMBER2"];

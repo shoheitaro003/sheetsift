@@ -40,7 +40,7 @@
 <thead><tr><th>What you see</th><th>What was lost</th><th>How to restore it</th></tr></thead>
 <tbody>
 <tr><td><code>123</code></td><td>Leading zeros</td><td>Add zeros if all your IDs have the same length. Otherwise compare with stored IDs.</td></tr>
-<tr><td><code>4.90123E+12</code> in a CSV</td><td>Every digit after the sixth</td><td>Compare with stored IDs, or ask for the .xlsx file.</td></tr>
+<tr><td><code>4.90123E+12</code> in a CSV</td><td>Every digit after the sixth, and the sixth may be rounded</td><td>Compare with stored IDs, or ask for the .xlsx file.</td></tr>
 <tr><td><code>4.90123E+12</code> on screen, in an .xlsx</td><td>Nothing, up to 15 digits, unless the .xlsx was made from a damaged CSV</td><td>Read the stored number (step 1).</td></tr>
 <tr><td><code>12345678901234500000</code></td><td>Every digit after the 15th</td><td>Compare with stored IDs.</td></tr>
 <tr><td><code>2-Sep</code></td><td>The original text</td><td>Compare with stored IDs such as <code>SEPT2</code>, or ask the user.</td></tr>
@@ -118,7 +118,7 @@ function readIdColumn(data, header, headerRow = 1) {
 <p>Empty cells are skipped, so check for missing IDs separately. The header must match exactly, including upper and lower case. For a .csv file, the function expects UTF-8. If headers with accents are not found, see <a href="../decode-shift-jis-windows-1252-utf-16-csv-javascript/">our post on CSV encodings</a>. If the header is not in row 1, pass its row number; <a href="../detect-header-row-spreadsheet-javascript/">our post on header rows</a> shows how to find it.</p>
 
 <h2>Step 2: find the damaged cells</h2>
-<p>Looking backwards from <code>4.90123E+12</code> to an ID is guesswork. Going forwards is not: take each ID you already store, work out what Excel would make of it, and compare that with the cell. This is the result for a damaged file:</p>
+<p>Looking backwards from <code>4.90123E+12</code> to an ID is guesswork. Going forwards is not: take each ID you already store, work out what Excel would make of it, and compare that with the cell. This is the result for a damaged file (the code of <code>findDamagedIds</code> follows below):</p>
 <pre><code>const csv = [
   &quot;Code&quot;, &quot;4.90123E+12&quot;, &quot;4512345678906&quot;, &quot;123&quot;, &quot;12345678901234500000&quot;, &quot;2-Sep&quot;, &quot;1.23E+07&quot;,
 ].join(&quot;\n&quot;);
@@ -216,10 +216,14 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
     if (scientific) return closestFirst(Number(text.replace(&quot;,&quot;, &quot;.&quot;)), (scientific[1] ?? &quot;&quot;).length);
-    if (SIX_THEN_ZEROS.test(text)) return closestFirst(Number(text), /^\d{3}0+$/.test(text) ? 2 : 5); // 4.90E+12 saved again
+    if (SIX_THEN_ZEROS.test(text)) {
+      // 4901200000000 was 4.9012E+12: as many decimals as digits are left, minus one.
+      return closestFirst(Number(text), text.replace(/0+$/, &quot;&quot;).length - 1);
+    }
     return idsByNumber.get(asExcelNumber(text)) ?? [];
   }
 
+  const matches = new Map(); // so that a repeated text is looked up once
   const found = [];
   for (const { row, text, isDate = false } of cells) {
     const onlyDigits = /^\d+$/.test(text);
@@ -231,12 +235,13 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       problem = &quot;date&quot;;
       candidates = [...(known.has(text) ? [text] : []), ...(idsByDate.get(text.toLowerCase()) ?? [])];
     } else {
-      candidates = matchesFor(text);
+      if (!matches.has(text)) matches.set(text, matchesFor(text));
+      candidates = matches.get(text);
       if (SCIENTIFIC.test(text)) problem = &quot;scientific notation&quot;;
       else if (SIX_THEN_ZEROS.test(text)) problem = &quot;zeros after digit 6&quot;;
       else if (ENDS_IN_ZEROS.test(text)) problem = &quot;zeros after digit 15&quot;;
       else if (onlyDigits &amp;&amp; text.length &lt; length) problem = &quot;too short&quot;;
-      else if (mayBeConverted &amp;&amp; candidates.some((id) =&gt; id.length &gt; text.length)) problem = &quot;too short&quot;;
+      else if (mayBeConverted &amp;&amp; candidates.some((id) =&gt; /^0\d/.test(id) &amp;&amp; id.length &gt; text.length)) problem = &quot;too short&quot;;
       else if (mayBeConverted &amp;&amp; candidates.some((id) =&gt; id !== text)) problem = &quot;code read as a number&quot;; // 123E5
     }
     // Not damaged: the text is an ID you store and fits no other one.
@@ -253,8 +258,8 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
 <ul>
 <li>A cell that equals a stored ID is not reported, unless it also fits another one. If you store both <code>123</code> and <code>00123</code>, every <code>123</code> is reported, because it may be either.</li>
 <li>In an .xlsx file, <code>123E5</code> arrives as <code>12300000</code>. It is reported as "code read as a number" if you store <code>123E5</code>.</li>
-<li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6". If only the first three digits are left (<code>4900000000000</code>), it is also compared as <code>4.90E+12</code>.</li>
-<li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list, even if you also pass <code>length</code>.</li>
+<li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6". If fewer digits are left, as in <code>4901200000000</code>, it is compared as <code>4.9012E+12</code>.</li>
+<li>With <code>knownIds</code>, an ID you have never seen gets an empty list, even if you also pass <code>length</code>.</li>
 </ul>
 <p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back. It is a guess to confirm, because a mistyped ID can be too short as well:</p>
 <pre><code>const zipCells = [{ row: 2, text: &quot;501&quot; }, { row: 3, text: &quot;10001&quot; }];
@@ -280,7 +285,7 @@ findDamagedIds(zipCells, { length: 5 });
 </tbody>
 </table>
 </div>
-<p>A real 16-digit ID can end in zero. If the last digits are spread evenly, one in ten does. So one such cell in a column means little, but a whole column of them means the file was damaged. In the same way, a real code such as <code>MAR-12</code> is reported as a date unless you store it.</p>
+<p>A real 16-digit ID can end in zero. If the last digits are spread evenly, one in ten does. So one such cell in a column means little, but a whole column of them means the file was damaged. The same goes for a real 12-digit ID such as <code>100000000000</code>. A real code such as <code>MAR-12</code> is also reported, as a date, unless you store it.</p>
 
 <h2>Step 3: decide what to do with each cell</h2>
 <div class="table">
@@ -289,7 +294,7 @@ findDamagedIds(zipCells, { length: 5 });
 <tbody>
 <tr><td>Not reported</td><td>Look it up as usual. It has no sign of damage, but it can still be unknown or wrong.</td></tr>
 <tr><td>One candidate</td><td>Suggest it and let the user confirm. Show another column, such as the product name, next to it.</td></tr>
-<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. All stored 13-digit IDs that start with the same six digits can match one cell, so the list can be long. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
+<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. All stored 13-digit IDs that round to the same six digits match one cell, so the list can be long. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
 <tr><td>No candidate</td><td>Stop the row. Ask for the original file, or for the ID itself.</td></tr>
 </tbody>
 </table>
@@ -300,7 +305,7 @@ findDamagedIds(zipCells, { length: 5 });
 
 <h2>Limits</h2>
 <ul>
-<li><strong>Most dates have no candidates.</strong> Only text like <code>2-Sep</code> is compared, and only with stored IDs like <code>SEPT2</code> or <code>MAR-1</code>. Other codes become dates too: Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> changes to <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in the comment below <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
+<li><strong>Most dates have no candidates.</strong> Only text like <code>2-Sep</code> is compared, not <code>2-Sep-26</code>, and only with stored IDs like <code>SEPT2</code> or <code>MAR-1</code>. Other codes become dates too: Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> changes to <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in the comment below <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
 <li><strong>Shortened new IDs.</strong> Without a fixed length, an ID that lost its zeros is found only if you already store the original.</li>
 <li><strong>Formats that add other characters.</strong> If an .xlsx cell stores 1234567 and displays <code>001-23-4567</code>, you get <code>1234567</code>.</li>
 <li><strong>Not covered:</strong> decimals (<code>1.10</code> that became <code>1.1</code>), negative numbers, plus signs, times (<code>1:30</code>), digits with separators (<code>1,234</code>), and CSV cells written as formulas (<code>="00123"</code>).</li>

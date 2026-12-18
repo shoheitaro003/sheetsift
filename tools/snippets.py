@@ -2672,10 +2672,14 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
     if (scientific) return closestFirst(Number(text.replace(",", ".")), (scientific[1] ?? "").length);
-    if (SIX_THEN_ZEROS.test(text)) return closestFirst(Number(text), /^\d{3}0+$/.test(text) ? 2 : 5); // 4.90E+12 saved again
+    if (SIX_THEN_ZEROS.test(text)) {
+      // 4901200000000 was 4.9012E+12: as many decimals as digits are left, minus one.
+      return closestFirst(Number(text), text.replace(/0+$/, "").length - 1);
+    }
     return idsByNumber.get(asExcelNumber(text)) ?? [];
   }
 
+  const matches = new Map(); // so that a repeated text is looked up once
   const found = [];
   for (const { row, text, isDate = false } of cells) {
     const onlyDigits = /^\d+$/.test(text);
@@ -2687,12 +2691,13 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
       problem = "date";
       candidates = [...(known.has(text) ? [text] : []), ...(idsByDate.get(text.toLowerCase()) ?? [])];
     } else {
-      candidates = matchesFor(text);
+      if (!matches.has(text)) matches.set(text, matchesFor(text));
+      candidates = matches.get(text);
       if (SCIENTIFIC.test(text)) problem = "scientific notation";
       else if (SIX_THEN_ZEROS.test(text)) problem = "zeros after digit 6";
       else if (ENDS_IN_ZEROS.test(text)) problem = "zeros after digit 15";
       else if (onlyDigits && text.length < length) problem = "too short";
-      else if (mayBeConverted && candidates.some((id) => id.length > text.length)) problem = "too short";
+      else if (mayBeConverted && candidates.some((id) => /^0\d/.test(id) && id.length > text.length)) problem = "too short";
       else if (mayBeConverted && candidates.some((id) => id !== text)) problem = "code read as a number"; // 123E5
     }
     // Not damaged: the text is an ID you store and fits no other one.
