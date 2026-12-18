@@ -2574,7 +2574,8 @@ function idText(cell) {
 }
 
 // data: an ArrayBuffer or Uint8Array with an .xlsx or .csv file.
-// Reads one column of the first sheet. headerRow: the row number Excel shows.
+// Reads one column of the first sheet and skips its empty cells.
+// header: the exact column name. headerRow: the row number Excel shows.
 function readIdColumn(data, header, headerRow = 1) {
   // raw: keep CSV cells as text. codepage 65001: read CSV as UTF-8.
   // cellDates: mark date cells in .xlsx as "d".
@@ -2619,22 +2620,33 @@ function asExcelNumber(id) {
   return Number.isFinite(number) ? number : null;
 }
 
+// The date Excel makes of SEPT2, MAR-1 or MARCH1: "2-sep", "1-mar". Otherwise null.
+const MONTH_CODE = /^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)-?(\d{1,2})$/i;
+function asExcelDate(id) {
+  const [, month, day] = MONTH_CODE.exec(id) ?? [];
+  return day >= 1 && day <= 31 ? `${Number(day)}-${month.slice(0, 3).toLowerCase()}` : null;
+}
+
 // cells: [{ row, text, isDate }]. Pass at least one option if you can:
 //   length: the number of digits, if every ID has the same number of them.
 //   knownIds: the IDs you already store, as strings.
 // Returns the suspicious cells. candidates: the IDs each one may have been.
-// With knownIds, only stored IDs are suggested.
+// With knownIds, only stored IDs are suggested, even if you also pass length.
 function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
   const known = new Set(knownIds.map(String));
   const idsByNumber = new Map();
+  const idsByDate = new Map();
   for (const id of known) {
+    const date = asExcelDate(id);
+    if (date) idsByDate.set(date, [...(idsByDate.get(date) ?? []), id]);
     const number = asExcelNumber(id);
     if (number === null) continue;
     if (!idsByNumber.has(number)) idsByNumber.set(number, []);
     idsByNumber.get(number).push(id);
   }
 
-  // Known IDs by how they look in scientific notation, one index per number of decimals.
+  // Known IDs by how they look in scientific notation. Each number of decimals
+  // gets its own index, built the first time a cell needs it.
   const indexes = new Map();
   function idsShownAs(number, decimals) {
     if (!indexes.has(decimals)) {
@@ -2649,11 +2661,18 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
     return indexes.get(decimals).get(number.toExponential(decimals)) ?? [];
   }
 
+  // 4.9E+12 may be 4.90000E+12 without its zeros, or any ID rounded to 4.9.
+  // List the first kind first.
+  function closestFirst(number, decimals) {
+    const all = idsShownAs(number, decimals);
+    return decimals < 5 ? [...new Set([...idsShownAs(number, 5), ...all])] : all;
+  }
+
   // Known IDs that would look like this text after Excel converted them.
   function matchesFor(text) {
     const scientific = SCIENTIFIC.exec(text);
-    if (scientific) return idsShownAs(Number(text.replace(",", ".")), (scientific[1] ?? "").length);
-    if (SIX_THEN_ZEROS.test(text)) return idsShownAs(Number(text), 5);
+    if (scientific) return closestFirst(Number(text.replace(",", ".")), (scientific[1] ?? "").length);
+    if (SIX_THEN_ZEROS.test(text)) return closestFirst(Number(text), /^\d{3}0+$/.test(text) ? 2 : 5); // 4.90E+12 saved again
     return idsByNumber.get(asExcelNumber(text)) ?? [];
   }
 
@@ -2666,6 +2685,7 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
     let candidates = [];
     if (isDate || DATE_TEXT.test(text)) {
       problem = "date";
+      candidates = idsByDate.get(text.toLowerCase()) ?? [];
     } else {
       candidates = matchesFor(text);
       if (SCIENTIFIC.test(text)) problem = "scientific notation";
@@ -2698,7 +2718,7 @@ findDamagedIds(cells, { knownIds });
 //   { row: 2, text: "4.90123E+12", problem: "scientific notation", candidates: ["4901234567894", "4901229999990"] },
 //   { row: 4, text: "123", problem: "too short", candidates: ["00123"] },
 //   { row: 5, text: "12345678901234500000", problem: "zeros after digit 15", candidates: ["12345678901234567890"] },
-//   { row: 6, text: "2-Sep", problem: "date", candidates: [] },
+//   { row: 6, text: "2-Sep", problem: "date", candidates: ["SEPT2"] },
 //   { row: 7, text: "1.23E+07", problem: "scientific notation", candidates: ["123E5"] }
 // ]
 '''

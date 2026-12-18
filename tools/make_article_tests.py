@@ -3232,6 +3232,28 @@ ok("di: damage that was saved again is found", () => {
   assert.deepStrictEqual(one("12345600000000000000", { knownIds: ["12345601234567890123"] }).candidates, ["12345601234567890123"]);
   for (const t of ["49012300000", "4901231000000", "9999999999999"]) assert.strictEqual(one(t, { knownIds: ["55"] }), undefined, t);
 });
+ok("di: shorter scientific forms list the closest stored IDs first", () => {
+  assert.deepStrictEqual(one("4.9E+12", { knownIds: ["4912345678901", "4900000123456"] }).candidates, ["4900000123456", "4912345678901"]);
+  assert.deepStrictEqual(one("4.9012E+12", { knownIds: ["4901234567894", "4901200123456", "4902000000001"] }).candidates, ["4901200123456", "4901234567894"]);
+  // 4.90E+12 saved again as a number.
+  assert.deepStrictEqual(one("4900000000000", { knownIds: ["4901234567894", "4900000123456", "4912345678901"] }).candidates, ["4900000123456", "4901234567894"]);
+  // Six digits left: not widened to three.
+  assert.deepStrictEqual(one("4901230000000", { knownIds: ["4902234567894"] }).candidates, []);
+});
+ok("di: month codes are matched to dates", () => {
+  const knownIds = ["SEPT2", "Sep-02", "MARCH1", "MAR-1", "MARK1", "DEC32", "JUN0", "SEP2X", "12/2", "SEPTEMBER2"];
+  assert.deepStrictEqual(one("2-Sep", { knownIds }).candidates, ["SEPT2", "Sep-02", "SEPTEMBER2"]);
+  assert.deepStrictEqual(one("1-mar", { knownIds }).candidates, ["MARCH1", "MAR-1"]);
+  for (const t of ["2-Dec", "Dec-32", "2-Sep-26", "9/2/2026"]) assert.deepStrictEqual(one(t, { knownIds }).candidates, [], t);
+  assert.deepStrictEqual(one("2-Sep", { knownIds: ["2-Sep", "SEPT2"] }).candidates, ["SEPT2"]);
+  const cells = readIdColumn(diBook([["Code"], [46267]], { A2: "d-mmm" }), "Code");
+  assert.deepStrictEqual(findDamagedIds(cells, { knownIds }), [{ row: 2, text: "2-Sep", problem: "date", candidates: ["SEPT2", "Sep-02", "SEPTEMBER2"] }]);
+});
+ok("di: empty cells are skipped and the header is case-sensitive", () => {
+  const csv = new TextEncoder().encode("Code,Qty\n1,1\n,2\n3,3\n");
+  assert.deepStrictEqual(readIdColumn(csv, "Code").map((c) => c.row), [2, 4]);
+  assert.throws(() => readIdColumn(csv, "code"), /No column named code/);
+});
 ok("di: negative exponents and numeric stored IDs", () => {
   assert.deepStrictEqual(one("1.2E-09", { knownIds: ["12E-10"] }).candidates, ["12E-10"]);
   assert.deepStrictEqual(one("1.23E+05", { knownIds: [123000, 5] }).candidates, ["123000"]);

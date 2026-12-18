@@ -1,6 +1,6 @@
 title: Find and restore IDs that Excel damaged in a CSV (JavaScript)
 description: Find IDs that Excel turned into 4.90123E+12, dates or shorter numbers in an uploaded CSV or .xlsx, and look up the original ID. Tested JavaScript.
-date: 2026-12-17
+date: 2026-12-18
 ---
 <p>A customer opens a CSV in Excel, changes one price, saves it and uploads it to your app. Now barcode <code>4901234567894</code> is <code>4.90123E+12</code>, product <code>00123</code> is <code>123</code>, and part <code>SEPT2</code> is <code>2-Sep</code>. If your importer accepts these values, it creates products that do not exist.</p>
 <p>This post gives you two tested functions:</p>
@@ -17,7 +17,7 @@ date: 2026-12-17
 <tr><td><code>4.90123E+12</code> in a CSV</td><td>Every digit after the sixth</td><td>Compare with stored IDs, or ask for the .xlsx file.</td></tr>
 <tr><td><code>4.90123E+12</code> on screen, in an .xlsx</td><td>Nothing, up to 15 digits, unless the .xlsx was made from a damaged CSV</td><td>Read the stored number (step 1).</td></tr>
 <tr><td><code>12345678901234500000</code></td><td>Every digit after the 15th</td><td>Compare with stored IDs.</td></tr>
-<tr><td><code>2-Sep</code></td><td>The original text</td><td>Ask the user.</td></tr>
+<tr><td><code>2-Sep</code></td><td>The original text</td><td>Compare with stored IDs such as <code>SEPT2</code>, or ask the user.</td></tr>
 </tbody>
 </table>
 </div>
@@ -25,8 +25,8 @@ date: 2026-12-17
 
 <h2>Where the digits go</h2>
 <p>Two things happen, one after the other.</p>
-<p><strong>Opening the CSV changes the values.</strong> Microsoft's page <a href="https://support.microsoft.com/en-US/Excel/set-automatic-data-conversions">Set automatic data conversions</a> (updated 2026-10-28) lists what Excel does by default: it removes leading zeros, keeps the first 15 digits of long numbers, reads digits around an "E" as scientific notation, and turns some letters and numbers into dates. A <a href="https://link.springer.com/10.1186/s13059-016-1044-7">2016 paper in Genome Biology</a> gives the <code>SEPT2</code> to "2-Sep" example.</p>
-<p><strong>Saving as CSV loses more.</strong> Excel displays numbers of 12 or more digits in scientific notation (<a href="https://support.microsoft.com/excel/get-started/available-number-formats-in-excel">number formats</a>, updated 2026-11-19). A .csv file "saves only the text and values as they are displayed" (<a href="https://support.microsoft.com/excel/excel-formatting-and-features-that-are-not-transferred-to-other-file-formats">file format page</a>, updated 2026-11-19). So the short form <code>4.90123E+12</code> is written to the file, and the other digits are not in it anywhere. A user reported exactly this <a href="https://learn.microsoft.com/en-us/answers/questions/4925301/data-corruption-issue-when-editing-csv-files-with">on Microsoft's forum in 2016</a>.</p>
+<p><strong>Opening the CSV changes the values.</strong> Microsoft's page <a href="https://support.microsoft.com/en-us/excel/set-automatic-data-conversions">Set automatic data conversions</a> (updated 2026-10-28) lists what Excel does by default: it removes leading zeros, keeps the first 15 digits of long numbers, reads digits around an "E" as scientific notation, and turns some letters and numbers into dates. A <a href="https://link.springer.com/10.1186/s13059-016-1044-7">2016 paper in Genome Biology</a> gives the <code>SEPT2</code> to "2-Sep" example.</p>
+<p><strong>Saving as CSV loses more.</strong> Excel displays numbers of 12 or more digits in scientific notation (<a href="https://support.microsoft.com/en-us/excel/display-numbers-in-scientific-exponential-notation">scientific notation page</a>, updated 2026-11-26). A .csv file "saves only the text and values as they are displayed" (<a href="https://support.microsoft.com/en-us/office/excel-formatting-and-features-that-are-not-transferred-to-other-file-formats-8fdd91a3-792e-4aef-a5bb-46f603d0e585">file format page</a>, updated 2026-11-19). So the short form <code>4.90123E+12</code> is written to the file, and the other digits are not in it anywhere. A user reported this loss with a 15-digit number <a href="https://learn.microsoft.com/en-us/answers/questions/b2e8a31e-12fc-4d39-9fbd-435b9d832865/data-corruption-issue-when-editing-csv-files-with?forum=msoffice-all">on Microsoft's forum in 2016</a>.</p>
 
 <h2>Step 1: read the column without hiding the damage</h2>
 <p>Your own parser can make things worse. By default, SheetJS turns CSV text that looks like a number into a number:</p>
@@ -40,20 +40,27 @@ date: 2026-12-17
 <li><strong>Dates.</strong> A date is stored as a day count. Without <code>cellDates: true</code>, <code>2-Sep</code> in 2026 arrives as <code>46267</code>, which looks like an ordinary five-digit ID.</li>
 <li><strong>Formula errors.</strong> A failed lookup shows <code>#N/A</code>, but its stored value is the error number 42. The text <code>#N/A</code> is not an ID either; our post on <a href="../find-placeholder-values-csv-excel-javascript/">placeholder values</a> shows how to reject it.</li>
 </ul>
-<p>For a .csv file, the function expects UTF-8. If headers with accents are not found, see <a href="../decode-shift-jis-windows-1252-utf-16-csv-javascript/">our post on CSV encodings</a>. If the header is not in row 1, pass its row number; <a href="../detect-header-row-spreadsheet-javascript/">our post on header rows</a> shows how to find it.</p>
+<p>Empty cells are skipped, so check for missing IDs separately. The header must match exactly, including upper and lower case. For a .csv file, the function expects UTF-8. If headers with accents are not found, see <a href="../decode-shift-jis-windows-1252-utf-16-csv-javascript/">our post on CSV encodings</a>. If the header is not in row 1, pass its row number; <a href="../detect-header-row-spreadsheet-javascript/">our post on header rows</a> shows how to find it.</p>
 
 <h2>Step 2: find the damaged cells</h2>
 <p>Looking backwards from <code>4.90123E+12</code> to an ID is guesswork. Going forwards is not: take each ID you already store, work out what Excel would make of it, and compare that with the cell. This is the result for a damaged file:</p>
 {{code:DI_EXAMPLE}}
-<p>Row 3 is not reported because <code>4512345678906</code> is a stored ID. This is the code; copy it above the example:</p>
+<p>Row 3 is not reported because <code>4512345678906</code> is a stored ID. For each cell, the function checks in this order:</p>
+<ol>
+<li><strong>Is it a date?</strong> The candidates are stored IDs made of a month name and a day, such as <code>SEPT2</code>.</li>
+<li><strong>If not, which stored IDs would Excel turn into this text?</strong> Those are the candidates.</li>
+<li><strong>What kind of damage does it look like?</strong> Scientific notation, zeros at the end, or too short.</li>
+<li><strong>Is the text itself a stored ID, with no other candidate?</strong> Then it is fine and is skipped, even if it looks damaged.</li>
+</ol>
+<p>This is the code; copy it above the example:</p>
 {{code:DI_FIND}}
-<p><code>asExcelNumber</code> follows Microsoft's description: "any numbers past the 15th digit are rounded down to zero" (<a href="https://support.microsoft.com/en-us/Excel/keeping-leading-zeros-and-large-numbers">leading zeros and large numbers</a>, updated 2026-11-26). For scientific notation, <code>toExponential</code> rounds each stored ID to as many decimals as the cell shows, so <code>4.90123E+12</code> and <code>4.9E+12</code> both find it. A decimal comma (<code>4,90123E+12</code>) works too, because spreadsheets in some regions use one.</p>
+<p><code>asExcelNumber</code> follows Microsoft's description: "any numbers past the 15th digit are rounded down to zero" (<a href="https://support.microsoft.com/en-us/excel/keeping-leading-zeros-and-large-numbers">leading zeros and large numbers</a>, updated 2026-11-26). For scientific notation, <code>toExponential</code> rounds each stored ID to as many decimals as the cell shows, so <code>4.90123E+12</code> and <code>4.9E+12</code> both find it. The shorter form fits more IDs, so the closest ones come first: <code>4900000123456</code> before <code>4912345678901</code>. A decimal comma (<code>4,90123E+12</code>) works too, because spreadsheets in some regions use one.</p>
 <p>Four rules are worth knowing:</p>
 <ul>
 <li>A cell that equals a stored ID is not reported, unless it also fits another one. If you store both <code>123</code> and <code>00123</code>, every <code>123</code> is reported, because it may be either.</li>
 <li>In an .xlsx file, <code>123E5</code> arrives as <code>12300000</code>. It is reported as "code read as a number" if you store <code>123E5</code>.</li>
-<li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6".</li>
-<li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list.</li>
+<li>If someone opens the damaged CSV and saves it again with another number format, <code>4.90123E+12</code> can become <code>4901230000000</code>. A number of 12 or more digits with only zeros after the sixth is reported as "zeros after digit 6". If only the first three digits are left (<code>4900000000000</code>), it is also compared as <code>4.90E+12</code>.</li>
+<li>With <code>knownIds</code>, only stored IDs are suggested. An ID you have never seen gets an empty list, even if you also pass <code>length</code>.</li>
 </ul>
 <p>If you store no IDs yet but they all have the same length, pass <code>length</code> alone, and the zeros are added back. It is a guess to confirm, because a mistyped ID can be too short as well:</p>
 {{code:DI_LENGTH}}
@@ -85,23 +92,23 @@ date: 2026-12-17
 <tbody>
 <tr><td>Not reported</td><td>Look it up as usual. It has no sign of damage, but it can still be unknown or wrong.</td></tr>
 <tr><td>One candidate</td><td>Suggest it and let the user confirm. Show another column, such as the product name, next to it.</td></tr>
-<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. Barcodes of one company often share their first digits, so the list can hold most of your catalog. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
+<tr><td>Several candidates</td><td>Let the user choose, and do not take the first. All stored 13-digit IDs that start with the same six digits can match one cell, so the list can be long. Narrow it by another column, such as the product name, or ask for the original file.</td></tr>
 <tr><td>No candidate</td><td>Stop the row. Ask for the original file, or for the ID itself.</td></tr>
 </tbody>
 </table>
 </div>
 <p>Do not replace IDs silently, even with one candidate. Ten million different 13-digit numbers are displayed as <code>4.90123E+12</code>. If the row is a new product, the only match among your stored IDs is the wrong product.</p>
 <p>When you ask for another file, be specific. If the user has the original .xlsx workbook, it still holds up to 15 digits of each number. If they only have the CSV that Excel saved, they need the file from before that: opening the damaged CSV again does not bring the digits back.</p>
+<p>To stop it happening again, export .xlsx files with the IDs stored as text. <a href="../csv-export-excel-bom-leading-zeros-javascript/">Our post on CSV export for Excel</a> has the code, and the settings a user can change in Excel.</p>
 
 <h2>Limits</h2>
 <ul>
-<li><strong>Dates have no candidates.</strong> <code>2-Sep</code> may have been <code>SEPT2</code>, and Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> becomes <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in the comment below <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
+<li><strong>Most dates have no candidates.</strong> Only text like <code>2-Sep</code> is compared, and only with stored IDs like <code>SEPT2</code> or <code>MAR-1</code>. Other codes become dates too: Microsoft's <a href="https://support.microsoft.com/en-us/excel/stop-automatically-changing-numbers-to-dates">page on dates</a> (updated 2026-11-19) says <code>12/2</code> changes to <code>2-Dec</code>. In a CSV, only English month names and the numeric forms in the comment below <code>DATE_TEXT</code> are found. In an .xlsx file, every date cell is found.</li>
 <li><strong>Shortened new IDs.</strong> Without a fixed length, an ID that lost its zeros is found only if you already store the original.</li>
 <li><strong>Formats that add other characters.</strong> If an .xlsx cell stores 1234567 and displays <code>001-23-4567</code>, you get <code>1234567</code>.</li>
 <li><strong>Not covered:</strong> decimals (<code>1.10</code> that became <code>1.1</code>), negative numbers, plus signs, times (<code>1:30</code>), digits with separators (<code>1,234</code>), and CSV cells written as formulas (<code>="00123"</code>).</li>
 <li><strong>Other programs differ.</strong> In our test, LibreOffice Calc rounded instead of cutting: <code>12345678901234567890</code> became <code>12345678901234600000</code>. The cell is still reported, but without its candidate.</li>
 </ul>
-<p>If the file started as an export from your own app, you can prevent most of this: see <a href="../csv-export-excel-bom-leading-zeros-javascript/">CSV export for Excel</a>.</p>
 <div class="cta">
 <h2>Try it on your own file</h2>
 <p>SheetSift is a drop-in React importer. Its demo finds the header row and column types of your file in the browser, without uploading it. It does not run the ID checks from this post.</p>
