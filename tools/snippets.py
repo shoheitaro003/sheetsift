@@ -2685,7 +2685,7 @@ function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
     let candidates = [];
     if (isDate || DATE_TEXT.test(text)) {
       problem = "date";
-      candidates = idsByDate.get(text.toLowerCase()) ?? [];
+      candidates = [...(known.has(text) ? [text] : []), ...(idsByDate.get(text.toLowerCase()) ?? [])];
     } else {
       candidates = matchesFor(text);
       if (SCIENTIFIC.test(text)) problem = "scientific notation";
