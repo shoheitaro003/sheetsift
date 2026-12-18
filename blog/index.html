@@ -25,6 +25,7 @@
 <h1>The SheetSift blog</h1>
 <p class="meta">Practical notes on importing the spreadsheets real customers send.</p>
 <ul class="posts">
+<li><a href="find-ids-damaged-by-excel-javascript/">Find and restore IDs that Excel damaged in a CSV (JavaScript)</a><p>Find IDs that Excel turned into 4.90123E+12, dates or shorter numbers in an uploaded CSV or .xlsx, and look up the original ID. Tested JavaScript.</p></li>
 <li><a href="csv-export-excel-bom-leading-zeros-javascript/">CSV export for Excel: keep accents, leading zeros and long IDs</a><p>Excel can garble accents, drop leading zeros, round long IDs and turn codes into dates in your CSV export. Add a BOM, find risky cells, or export .xlsx.</p></li>
 <li><a href="escape-csv-formula-injection-javascript/">Prevent CSV formula injection when exporting in JavaScript</a><p>User text like =1+2 or @SUM(A1) can run as a formula when your CSV export is opened in a spreadsheet. A tested escape, its undo, and what LibreOffice shows.</p></li>
 <li><a href="show-import-errors-by-cell-javascript/">Show CSV and Excel import errors by cell address in JavaScript</a><p>Tell users &quot;Signup date is not a real date: C3, C8&quot; instead of &quot;Invalid file&quot;. Tested plain JavaScript that checks every cell and groups the errors.</p></li>

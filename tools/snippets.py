@@ -2544,3 +2544,191 @@ XL_XLSX_NODE = r'''import { writeFileSync } from "node:fs";
 const workbook = toXlsx(rows, ["Code", "Tracking", "Part"]);
 writeFileSync("export.xlsx", XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
 '''
+
+# --- blog/find-ids-damaged-by-excel-javascript ---
+
+DI_PROBLEM = r'''import * as XLSX from "xlsx";
+
+const csv = "Code\n4.90123E+12\n00123\n";
+
+const converted = XLSX.read(csv, { type: "string" });
+XLSX.utils.sheet_to_json(converted.Sheets.Sheet1, { header: 1 });
+// [["Code"], [4901230000000], [123]]
+
+const asText = XLSX.read(csv, { type: "string", raw: true });
+XLSX.utils.sheet_to_json(asText.Sheets.Sheet1, { header: 1 });
+// [["Code"], ["4.90123E+12"], ["00123"]]
+'''
+
+DI_READ = r'''import * as XLSX from "xlsx";
+
+// The text to check for one cell.
+function idText(cell) {
+  // A date as displayed, such as "2-Sep". SheetJS gives no text for some formats.
+  if (cell.t === "d") return cell.w ?? "(date)";
+  if (cell.t === "e") return cell.w ?? "#ERROR"; // #N/A, whose stored value is 42
+  if (cell.t !== "n") return String(cell.v).trim();
+  // A format such as 00000 displays the number 123 as "00123". Keep those zeros.
+  if (/^0\d+$/.test(cell.w) && Number(cell.w) === cell.v) return cell.w;
+  return String(cell.v); // the stored number, not the displayed 4.90123E+12
+}
+
+// data: an ArrayBuffer or Uint8Array with an .xlsx or .csv file.
+// Reads one column of the first sheet and skips its empty cells.
+// header: the exact column name. headerRow: the row number Excel shows.
+function readIdColumn(data, header, headerRow = 1) {
+  // raw: keep CSV cells as text. codepage 65001: read CSV as UTF-8.
+  // cellDates: mark date cells in .xlsx as "d".
+  const workbook = XLSX.read(data, { raw: true, codepage: 65001, cellDates: true });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet["!ref"]) throw new Error("The first sheet is empty");
+  const { e: end } = XLSX.utils.decode_range(sheet["!ref"]);
+  const cellAt = (r, c) => sheet[XLSX.utils.encode_cell({ r, c })];
+
+  let column = 0;
+  while (column <= end.c && String(cellAt(headerRow - 1, column)?.v).trim() !== header) column++;
+  if (column > end.c) throw new Error("No column named " + header);
+
+  const cells = [];
+  // SheetJS counts rows from 0, so headerRow is the first row below the header.
+  for (let r = headerRow; r <= end.r; r++) {
+    const cell = cellAt(r, column);
+    const text = cell && cell.v !== undefined ? idText(cell) : "";
+    if (text) cells.push({ row: r + 1, text, isDate: cell.t === "d" });
+  }
+  return cells;
+}
+'''
+
+DI_FIND = r'''const SCIENTIFIC = /^\d(?:[.,](\d{1,20}))?E[+-]\d{2,3}$/i; // 4.90123E+12 or 4,90123E+12
+const SIX_THEN_ZEROS = /^[1-9]\d{5}0{6,}$/; // 4901230000000: 4.90123E+12 saved again
+const ENDS_IN_ZEROS = /^0*[1-9]\d{14}0+$/; // 16 or more digits, zeros after the 15th
+const MONTH = "(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+const DATE_TEXT = new RegExp(
+  `^(\\d{1,2}-${MONTH}(-\\d{2,4})?|${MONTH}-\\d{2}` +
+  "|\\d{1,2}/\\d{1,2}/(\\d{2}|\\d{4})|\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{1,2}-\\d{1,2}-\\d{4}|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})$", "i",
+); // 2-Sep, 2-Sep-26, Sep-26, 9/2/2026, 02.09.2026, 02-09-2026, 2026-09-02, 2026/9/2
+
+// The number Excel makes of an ID: no leading zeros, and zeros after the
+// 15th digit. Returns null for IDs that Excel does not read as a number.
+function asExcelNumber(id) {
+  if (/^\d+$/.test(id)) {
+    const digits = id.replace(/^0+/, "");
+    return Number(digits.slice(0, 15).padEnd(digits.length, "0"));
+  }
+  const number = /^\d+(\.\d+)?E[+-]?\d+$/i.test(id) ? Number(id) : NaN; // 12E3
+  return Number.isFinite(number) ? number : null;
+}
+
+// The date Excel makes of SEPT2, MAR-1 or MARCH1: "2-sep", "1-mar". Otherwise null.
+const MONTH_CODE = /^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)-?(\d{1,2})$/i;
+function asExcelDate(id) {
+  const [, month, day] = MONTH_CODE.exec(id) ?? [];
+  return day >= 1 && day <= 31 ? `${Number(day)}-${month.slice(0, 3).toLowerCase()}` : null;
+}
+
+// cells: [{ row, text, isDate }]. Pass at least one option if you can:
+//   length: the number of digits, if every ID has the same number of them.
+//   knownIds: the IDs you already store, as strings.
+// Returns the suspicious cells. candidates: the IDs each one may have been.
+// With knownIds, only stored IDs are suggested, even if you also pass length.
+function findDamagedIds(cells, { length = 0, knownIds = [] } = {}) {
+  const known = new Set(knownIds.map(String));
+  const idsByNumber = new Map();
+  const idsByDate = new Map();
+  for (const id of known) {
+    const date = asExcelDate(id);
+    if (date) idsByDate.set(date, [...(idsByDate.get(date) ?? []), id]);
+    const number = asExcelNumber(id);
+    if (number === null) continue;
+    if (!idsByNumber.has(number)) idsByNumber.set(number, []);
+    idsByNumber.get(number).push(id);
+  }
+
+  // Known IDs by how they look in scientific notation. Each number of decimals
+  // gets its own index, built the first time a cell needs it.
+  const indexes = new Map();
+  function idsShownAs(number, decimals) {
+    if (!indexes.has(decimals)) {
+      const index = new Map();
+      for (const [idNumber, ids] of idsByNumber) {
+        const shown = idNumber.toExponential(decimals);
+        if (!index.has(shown)) index.set(shown, []);
+        for (const id of ids) index.get(shown).push(id);
+      }
+      indexes.set(decimals, index);
+    }
+    return indexes.get(decimals).get(number.toExponential(decimals)) ?? [];
+  }
+
+  // 4.9E+12 may be 4.90000E+12 without its zeros, or any ID rounded to 4.9.
+  // List the first kind first.
+  function closestFirst(number, decimals) {
+    const all = idsShownAs(number, decimals);
+    return decimals < 5 ? [...new Set([...idsShownAs(number, 5), ...all])] : all;
+  }
+
+  // Known IDs that would look like this text after Excel converted them.
+  function matchesFor(text) {
+    const scientific = SCIENTIFIC.exec(text);
+    if (scientific) return closestFirst(Number(text.replace(",", ".")), (scientific[1] ?? "").length);
+    if (SIX_THEN_ZEROS.test(text)) {
+      // 4901200000000 was 4.9012E+12: as many decimals as digits are left, minus one.
+      return closestFirst(Number(text), text.replace(/0+$/, "").length - 1);
+    }
+    return idsByNumber.get(asExcelNumber(text)) ?? [];
+  }
+
+  const matches = new Map(); // so that a repeated text is looked up once
+  const found = [];
+  for (const { row, text, isDate = false } of cells) {
+    const onlyDigits = /^\d+$/.test(text);
+    // False for "00123" or 17 digits without zeros at the end: Excel would have changed them.
+    const mayBeConverted = onlyDigits && String(asExcelNumber(text)) === text;
+    let problem = null;
+    let candidates = [];
+    if (isDate || DATE_TEXT.test(text)) {
+      problem = "date";
+      candidates = [...(known.has(text) ? [text] : []), ...(idsByDate.get(text.toLowerCase()) ?? [])];
+    } else {
+      if (!matches.has(text)) matches.set(text, matchesFor(text));
+      candidates = matches.get(text);
+      if (SCIENTIFIC.test(text)) problem = "scientific notation";
+      else if (SIX_THEN_ZEROS.test(text)) problem = "zeros after digit 6";
+      else if (ENDS_IN_ZEROS.test(text)) problem = "zeros after digit 15";
+      else if (onlyDigits && text.length < length) problem = "too short";
+      else if (mayBeConverted && candidates.some((id) => /^0\d/.test(id) && id.length > text.length)) problem = "too short";
+      else if (mayBeConverted && candidates.some((id) => id !== text)) problem = "code read as a number"; // 123E5
+    }
+    // Not damaged: the text is an ID you store and fits no other one.
+    if (known.has(text) && candidates.every((id) => id === text)) continue;
+    // Without stored IDs, a fixed length is enough to put the zeros back.
+    if (problem === "too short" && known.size === 0) candidates = [text.padStart(length, "0")];
+    if (problem) found.push({ row, text, problem, candidates });
+  }
+  return found;
+}
+'''
+
+DI_EXAMPLE = r'''const csv = [
+  "Code", "4.90123E+12", "4512345678906", "123", "12345678901234500000", "2-Sep", "1.23E+07",
+].join("\n");
+const cells = readIdColumn(new TextEncoder().encode(csv), "Code");
+
+const knownIds = [
+  "4901234567894", "4901229999990", "4512345678906", "00123", "12345678901234567890", "SEPT2", "123E5",
+];
+findDamagedIds(cells, { knownIds });
+// [
+//   { row: 2, text: "4.90123E+12", problem: "scientific notation", candidates: ["4901234567894", "4901229999990"] },
+//   { row: 4, text: "123", problem: "too short", candidates: ["00123"] },
+//   { row: 5, text: "12345678901234500000", problem: "zeros after digit 15", candidates: ["12345678901234567890"] },
+//   { row: 6, text: "2-Sep", problem: "date", candidates: ["SEPT2"] },
+//   { row: 7, text: "1.23E+07", problem: "scientific notation", candidates: ["123E5"] }
+// ]
+'''
+
+DI_LENGTH = r'''const zipCells = [{ row: 2, text: "501" }, { row: 3, text: "10001" }];
+findDamagedIds(zipCells, { length: 5 });
+// [{ row: 2, text: "501", problem: "too short", candidates: ["00501"] }]
+'''
